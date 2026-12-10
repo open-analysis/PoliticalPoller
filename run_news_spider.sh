@@ -27,6 +27,7 @@ done
 [ -n "${OUTPUT}" ] && [[ "${OUTPUT}" != /* ]] && OUTPUT="$(pwd)/${OUTPUT}"
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 
 PP_SITE="${SITE}" PP_CANDIDATE="${CANDIDATE}" PP_ELECTION="${ELECTION}" PP_LOCATION="${LOCATION}" \

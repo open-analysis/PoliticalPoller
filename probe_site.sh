@@ -18,5 +18,6 @@ USAGE
 case "$1" in -h|--help) usage; exit 0;; esac
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 python3 "${SCRAPER_DIR}/probe_site.py" "$@"

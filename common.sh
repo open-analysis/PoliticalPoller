@@ -10,7 +10,7 @@ SCRAPER_DIR="${ROOT_DIR}/PoliticalPoller"
 VENV_DIR="${ROOT_DIR}/venv"
 DEPS_MARKER="${VENV_DIR}/.deps_installed"
 
-pp_setup() {
+venv_setup() {
     # Create python virtual env
     if [ ! -d "${VENV_DIR}" ]; then
         python3 -m venv "${VENV_DIR}" || { echo "Failed to create venv" >&2; exit 1; }
@@ -19,6 +19,10 @@ pp_setup() {
     # Activate VENV
     source "${VENV_DIR}/bin/activate"
 
+    trap 'deactivate 2>/dev/null' EXIT
+}
+
+pp_setup() {
     # Install pip modules + browser (first run only)
     if [ ! -f "${DEPS_MARKER}" ]; then
         pip3 install requests beautifulsoup4 playwright playwright-stealth scrapy || exit 1
@@ -28,8 +32,6 @@ pp_setup() {
             echo "WARNING: 'playwright install chromium' failed; browser-based sites (e.g. mn) won't work." >&2
         fi
     fi
-
-    trap 'deactivate 2>/dev/null' EXIT
 
     # Outputs (candidate_data/, candidate_results_*.json, playwright_profile/)
     # land in the repo root.

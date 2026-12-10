@@ -25,6 +25,7 @@ done
 [ -z "${URL}" ] && { echo "Missing --url" >&2; usage >&2; exit 1; }
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 
 PP_URL="${URL}" PP_METHOD="${METHOD}" PP_HEADLESS="${HEADLESS}" PP_SCRAPER_DIR="${SCRAPER_DIR}" python3 - << 'PY'

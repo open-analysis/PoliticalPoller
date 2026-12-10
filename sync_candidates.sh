@@ -21,6 +21,7 @@ while [ $# -gt 0 ]; do
 done
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 
 PP_SITE="${SITE}" PP_HEADLESS="${HEADLESS}" PP_SCRAPER_DIR="${SCRAPER_DIR}" python3 - << 'PY'

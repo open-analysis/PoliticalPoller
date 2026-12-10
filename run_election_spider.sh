@@ -25,6 +25,7 @@ done
 [ -n "${OUTPUT}" ] && [[ "${OUTPUT}" != /* ]] && OUTPUT="$(pwd)/${OUTPUT}"
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 
 PP_SITE="${SITE}" PP_OUTPUT="${OUTPUT}" PP_HEADLESS="${HEADLESS}" PP_SCRAPER_DIR="${SCRAPER_DIR}" python3 - << 'PY'

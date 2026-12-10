@@ -27,6 +27,7 @@ done
 [ -z "${NAME}" ] && { echo "Missing --name" >&2; usage >&2; exit 1; }
 
 source "$(dirname "$0")/common.sh"
+venv_setup
 pp_setup
 
 PP_NAME="${NAME}" PP_SITE="${SITE}" PP_REFRESH="${REFRESH}" PP_HEADLESS="${HEADLESS}" \
