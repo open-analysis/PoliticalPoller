@@ -31,14 +31,20 @@ class NewsArticleValidationPipeline(object):
     """
     Description: Validates and dedupes one NewsArticleItem as it passes
         through the pipeline; drops it (raising DropItem) if it's missing
-        a title/url or its url was already seen this run.
+        a title/url or its url was already seen this run. Items from any
+        spider other than the news spider are passed through untouched:
+        ITEM_PIPELINES applies to every spider, and without this check the
+        election spider's items (which have no title/url) were all dropped.
     Param[in] item:    The NewsArticleItem being processed
     Param[in] spider:  The spider that yielded it
     Param[out] item:   The same item, unchanged, if it passes validation
     Owner: @open-analysis
-    LLM: claude-sonnet-5
+    LLM: claude-sonnet-5, claude-sonnet-5.5 (spider check)
     """
     def process_item(self, item, spider):
+        if spider.name != "news":
+            return item
+
         if not item.get("title") or not item.get("url"):
             raise DropItem(f"Missing title or url: {item!r}")
 
@@ -71,14 +77,19 @@ class ElectionCandidateValidationPipeline(object):
     Description: Validates and dedupes one ElectionCandidateItem as it
         passes through the pipeline; drops it (raising DropItem) if it has
         no candidate_name, or if this exact (site, office, candidate_name)
-        combination was already seen this run.
+        combination was already seen this run. Items from any spider other
+        than the elections spider are passed through untouched (see
+        NewsArticleValidationPipeline.process_item()).
     Param[in] item:    The ElectionCandidateItem being processed
     Param[in] spider:  The spider that yielded it
     Param[out] item:   The same item, unchanged, if it passes validation
     Owner: @open-analysis
-    LLM: claude-sonnet-5
+    LLM: claude-sonnet-5, claude-sonnet-5.5 (spider check)
     """
     def process_item(self, item, spider):
+        if spider.name != "elections":
+            return item
+
         if not item.get("candidate_name"):
             raise DropItem(f"Missing candidate_name: {item!r}")
 
