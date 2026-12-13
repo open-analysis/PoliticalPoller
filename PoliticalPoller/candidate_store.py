@@ -51,7 +51,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-DEFAULT_STORE_DIR = "candidate_data"
+DEFAULT_STORE_DIR = "data"
 
 # A name-only match whose new election cycle is more than this many years
 # away from every cycle already on file is flagged for review.
