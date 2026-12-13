@@ -18,7 +18,7 @@ from PoliticalPoller.spiders.election_spider import ElectionSpider
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 NEW_STATES = ["wa", "ok", "ky", "fl", "mo", "il", "ak", "md", "va", "de", "mt", "nd", "sd", "nm"]
 HEADER_TABLE_KEYS = {"table_selector", "group_rows", "skip_office_patterns", "skip_names",
-                     "header_aliases", "min_header_matches"}
+                     "header_aliases", "min_header_matches", "name_first_line"}
 
 
 def load(name):
@@ -58,7 +58,7 @@ class TestEveryNewState:
 
     def test_only_layout_observed_sites_claim_to_be_verified(self, site):
         cfg = esc.ELECTION_SITE_CONFIGS[site]
-        assert (cfg["verification"] == "layout_observed") == (site in {"wa", "ky", "sd"})
+        assert (cfg["verification"] == "layout_observed") == (site in {"wa", "ky", "sd", "il"})
 
 
 # ---------------------------------------------------------------- URL sets
@@ -153,7 +153,8 @@ class TestWashington:
         with caplog.at_level(logging.WARNING):
             list(spider.parse(HtmlResponse(url=spider.start_urls[0],
                                            body=b"<p>999 items in 9 pages</p>", encoding="utf-8")))
-        assert not caplog.records
+        # (no table on the page, so the empty-page warning is expected; the paging one is not)
+        assert not [r for r in caplog.records if "only the first page" in r.getMessage()]
 
 
 # ---------------------------------------------------------------- Kentucky fixture, end to end

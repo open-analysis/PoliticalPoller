@@ -102,3 +102,30 @@ class TestElectionSpider:
     def test_parse_of_an_unrelated_page_yields_nothing(self):
         spider = ElectionSpider(site="example_open_state")
         assert list(spider.parse(response(self.URL, "<html><p>maintenance</p></html>"))) == []
+
+
+# ---------------------------------------------------------------- empty-page diagnostics
+class TestElectionSpiderEmptyPages:
+    def parse(self, html, caplog):
+        import logging
+        spider = ElectionSpider(site="example_open_state")
+        url = spider.start_urls[0]
+        with caplog.at_level(logging.WARNING):
+            items = list(spider.parse(HtmlResponse(url=url, body=html.encode(), encoding="utf-8")))
+        return items, [r.getMessage() for r in caplog.records]
+
+    def test_an_error_page_logs_its_title_and_that_it_has_no_tables(self, caplog):
+        items, messages = self.parse("<html><head><title>Error</title></head><body>Oops</body></html>", caplog)
+        assert items == []
+        assert any("parsed 0 records" in m and "'Error'" in m and "0 table(s)" in m for m in messages)
+
+    def test_unrecognised_headers_are_listed(self, caplog):
+        html = "<table><tr><th>Moniker</th><th>Seat Sought</th></tr><tr><td>A</td><td>B</td></tr></table>"
+        _, messages = self.parse(html, caplog)
+        assert any("Moniker" in m and "Seat Sought" in m and "1 table(s)" in m for m in messages)
+
+    def test_a_page_with_records_does_not_warn(self, caplog):
+        html = ("<table class='candidate-list'><tr><td class='candidate-name'>Jo Park</td>"
+                "<td class='office'>Governor</td></tr></table>")
+        items, messages = self.parse(html, caplog)
+        assert items and not any("parsed 0 records" in m for m in messages)

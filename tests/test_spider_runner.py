@@ -8,6 +8,7 @@ pytest.importorskip("playwright", reason="spider_runner imports utils, which nee
 pytest.importorskip("playwright_stealth")
 from bs4 import BeautifulSoup  # noqa: E402
 
+import candidate_store  # noqa: E402
 import spider_runner as sr  # noqa: E402
 from conftest import PKG, make_record  # noqa: E402
 
@@ -143,6 +144,47 @@ class TestRunElectionSpider:
         with pytest.raises(ValueError, match="Unknown election site"):
             sr.run_election_spider("nope", project_dir=PKG)
 
+    def test_an_empty_scrapy_run_warns_with_the_crawl_facts(self, monkeypatch, capsys):
+        stderr = ("2026-12-13 [election] WARNING: https://x/y: parsed 0 records (page title: ''; 0 table(s))\n"
+                  "{'downloader/response_status_count/200': 2,\n 'item_dropped_count': 7,\n}")
+        monkeypatch.setattr(sr.subprocess, "run", FakeRun([], stderr=stderr))
+        assert sr.run_election_spider("example_open_state", project_dir=PKG) == []
+        err = capsys.readouterr().err
+        assert "returned 0 records" in err and "2x 200" in err
+        assert "7 parsed item(s) were dropped by a pipeline" in err
+        assert "parsed 0 records (page title: ''; 0 table(s))" in err
+        assert "./probe_site.sh example_open_state" in err
+
+    def test_a_run_with_records_prints_no_warning(self, monkeypatch, capsys):
+        monkeypatch.setattr(sr.subprocess, "run", FakeRun([make_record("Jo Park")]))
+        sr.run_election_spider("example_open_state", project_dir=PKG)
+        assert capsys.readouterr().err == ""
+
+    def test_an_empty_browser_page_warns_with_its_title_and_table_count(self, monkeypatch, capsys):
+        html = "<html><head><title>Access denied</title></head><body>no tables</body></html>"
+        monkeypatch.setattr(sr, "fetch_soup_persistent_browser", lambda *a, **k: BeautifulSoup(html, "html.parser"))
+        assert sr.run_election_spider("mn", project_dir=PKG) == []
+        err = capsys.readouterr().err
+        assert "returned 0 records" in err and "'Access denied'" in err and "0 table(s)" in err
+
+    def test_the_scrapy_output_temp_file_is_removed(self, monkeypatch):
+        import os
+        fake = FakeRun([make_record("Jo Park")])
+        monkeypatch.setattr(sr.subprocess, "run", fake)
+        sr.run_election_spider("example_open_state", project_dir=PKG)
+        assert not os.path.exists(fake.cmd[fake.cmd.index("-o") + 1])
+
+
+class TestScrapyRunFacts:
+    def test_empty_stderr_has_no_facts(self):
+        assert sr._scrapy_run_facts("") == [] and sr._scrapy_run_facts(None) == []
+
+    def test_robots_block_is_reported(self):
+        assert any("robots.txt" in f for f in sr._scrapy_run_facts("'robotstxt/forbidden': 1,"))
+
+    def test_zero_dropped_items_is_not_reported(self):
+        assert not any("dropped" in f for f in sr._scrapy_run_facts("'item_dropped_count': 0,"))
+
 
 # ---------------------------------------------------------------- sync_election_candidates
 class TestSyncElectionCandidates:
@@ -175,4 +217,4 @@ class TestSyncElectionCandidates:
         monkeypatch.chdir(tmp_path)
         self.stub(monkeypatch, [[make_record("Jane Doe")]])
         sr.sync_election_candidates("mn", project_dir=PKG)
-        assert (tmp_path / "candidate_data" / "candidates_mn.json").exists()
+        assert (tmp_path / candidate_store.DEFAULT_STORE_DIR / "candidates_mn.json").exists()

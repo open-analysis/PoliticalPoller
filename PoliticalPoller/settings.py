@@ -90,13 +90,21 @@ ITEM_PIPELINES = {
     'PoliticalPoller.pipelines.ElectionCandidateValidationPipeline': 210,
 }
 
-# Where scraped items get written by default. Override per run with
-# `scrapy crawl news -a site=cnn -o some_other_file.jsonl` (same pattern
-# for `scrapy crawl elections -a site=...`). %(site)s comes from the
-# `self.site` attribute both NewsSpider and ElectionSpider set.
-# LLM: claude-sonnet-5
+# Where scraped items get archived by default: one timestamped file per crawl
+# in <repo root>/data/feeds/ (git-ignored with the rest of data/), no matter
+# which directory `scrapy crawl` is run from -- run_election_spider() runs
+# Scrapy from inside PoliticalPoller/, and a relative path used to drop these
+# files there. Set PP_FEEDS_DIR to archive somewhere else. This is in addition
+# to any `-o some_file.jsonl` given on the command line (same pattern for
+# `scrapy crawl elections -a site=...`). %(site)s comes from the `self.site`
+# attribute both NewsSpider and ElectionSpider set.
+# LLM: claude-sonnet-5, claude-sonnet-5.5 (feeds directory)
+import os
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FEEDS_DIR = os.environ.get("PP_FEEDS_DIR") or os.path.join(_REPO_ROOT, "data", "feeds")
 FEEDS = {
-    '%(name)s_%(site)s_%(time)s.jsonl': {
+    os.path.join(FEEDS_DIR, '%(name)s_%(site)s_%(time)s.jsonl'): {
         'format': 'jsonlines',
         'encoding': 'utf8',
         'overwrite': False,

@@ -103,6 +103,7 @@ class ElectionSpider(scrapy.Spider):
         # site yield identically-shaped records.
         records = build_candidate_records(raw_records, self.site, self.state, response.url)
         self.logger.info("%s: parsed %d record(s)", response.url, len(records))
+        self._warn_if_empty(response, len(records))
         self._warn_if_paged(response, len(records))
         for record in records:
             yield ElectionCandidateItem(**record)
@@ -154,6 +155,40 @@ class ElectionSpider(scrapy.Spider):
             meta={"page_size_set": True},
             dont_filter=True,
         )
+
+    """
+    Description: When a page parses to zero records, logs what the page
+        actually was -- its <title>, how many <table>s it has, and the first
+        header cells it saw -- and bumps the "elections/empty_pages" stat.
+        An empty result has several very different causes (an error or
+        landing page served with HTTP 200, a JavaScript-rendered table, a
+        table whose headers the parser doesn't know) and the page title and
+        headers usually say which at a glance. An empty page can be normal
+        (e.g. a Kentucky category id with no filings), so this only warns;
+        run_election_spider() reports the cases where the whole run is empty.
+    Param[in] response:  The downloaded Response
+    Param[in] parsed:    How many records were parsed from it
+    Owner: @open-analysis
+    LLM: claude-sonnet-5.5
+    """
+    def _warn_if_empty(self, response, parsed: int):
+        if parsed:
+            return
+        title = " ".join((response.css("title::text").get() or "").split())
+        headers = [
+            " ".join(" ".join(th.xpath(".//text()").getall()).split())
+            for th in response.css("table th")[:8]
+        ]
+        self.logger.warning(
+            "%s: parsed 0 records (page title: %r; %d table(s); header cells seen: %s). "
+            "An empty or error-page title usually means a wrong URL; no tables means the "
+            "page is JavaScript-rendered or needs a form post; unrecognised headers need a "
+            "header_aliases entry. Run ./probe_site.sh %s to see what the parser sees.",
+            response.url, title, len(response.css("table")), headers or "none", self.site,
+        )
+        stats = getattr(getattr(self, "crawler", None), "stats", None)
+        if stats:
+            stats.inc_value("elections/empty_pages")
 
     """
     Description: Some sites page their candidate grid through a postback

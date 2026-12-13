@@ -42,7 +42,7 @@ class NewsArticleValidationPipeline(object):
     LLM: claude-sonnet-5, claude-sonnet-5.5 (spider check)
     """
     def process_item(self, item, spider):
-        if spider.name != "news":
+        if getattr(spider, "name", "news") != "news":
             return item
 
         if not item.get("title") or not item.get("url"):
@@ -87,7 +87,7 @@ class ElectionCandidateValidationPipeline(object):
     LLM: claude-sonnet-5, claude-sonnet-5.5 (spider check)
     """
     def process_item(self, item, spider):
-        if spider.name != "elections":
+        if getattr(spider, "name", "elections") != "elections":
             return item
 
         if not item.get("candidate_name"):

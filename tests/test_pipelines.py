@@ -55,3 +55,27 @@ class TestElectionPipeline:
         pipe = ElectionCandidateValidationPipeline()
         pipe.process_item(self.item(site="mn"), None)
         pipe.process_item(self.item(site="ia"), None)
+
+
+class _Spider:
+    def __init__(self, name):
+        self.name = name
+
+
+class TestPipelinesIgnoreOtherSpiders:
+    """ITEM_PIPELINES applies to every spider; each pipeline must only validate
+    its own spider's items (the news pipeline once dropped every election item)."""
+
+    def test_news_pipeline_passes_election_items(self):
+        item = ElectionCandidateItem(site="va", office="X", candidate_name="A")
+        assert NewsArticleValidationPipeline().process_item(item, _Spider("elections")) is item
+
+    def test_election_pipeline_passes_news_items(self):
+        item = NewsArticleItem(title="T", url="https://x/a")
+        assert ElectionCandidateValidationPipeline().process_item(item, _Spider("news")) is item
+
+    def test_own_spider_items_are_still_validated(self):
+        with pytest.raises(DropItem):
+            NewsArticleValidationPipeline().process_item(NewsArticleItem(), _Spider("news"))
+        with pytest.raises(DropItem):
+            ElectionCandidateValidationPipeline().process_item(ElectionCandidateItem(), _Spider("elections"))

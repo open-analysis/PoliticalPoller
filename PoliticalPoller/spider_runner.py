@@ -13,6 +13,7 @@ LLM: claude-sonnet-5
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,57 @@ def run_news_spider(
     return articles
 
 """
+Description: Condenses a finished `scrapy crawl` run's stderr into the facts
+    that explain an empty result: the HTTP statuses it got, whether a
+    pipeline dropped items (Scrapy's `item_dropped_count`), whether
+    robots.txt blocked requests, and any "parsed 0 records" lines the
+    ElectionSpider logged (which carry the page title and header cells).
+Param[in] stderr:  The crawl's captured stderr (may be empty or None)
+Param[out] facts:  List of short strings, empty if nothing notable was found
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def _scrapy_run_facts(stderr: str) -> list:
+    stderr = stderr or ""
+    facts = []
+    statuses = re.findall(r"'downloader/response_status_count/(\d+)': (\d+)", stderr)
+    if statuses:
+        facts.append("HTTP responses: " + ", ".join(f"{n}x {code}" for code, n in statuses))
+    dropped = re.search(r"'item_dropped_count': (\d+)", stderr)
+    if dropped and int(dropped.group(1)):
+        facts.append(
+            f"{dropped.group(1)} parsed item(s) were dropped by a pipeline "
+            "(see the 'Dropped:' lines in the Scrapy log)"
+        )
+    if "robotstxt/forbidden" in stderr:
+        facts.append("robots.txt forbade one or more requests")
+    for line in stderr.splitlines():
+        if "parsed 0 records" in line:
+            facts.append(line.split("] ", 1)[-1].strip())
+    return facts
+
+
+"""
+Description: Prints a one-paragraph warning to stderr when
+    run_election_spider() is about to return no records, so an empty result
+    is never silent (a wrong URL, a JavaScript-only page, an unknown header
+    and a pipeline that drops everything all otherwise look identical).
+Param[in] site:   Election site key
+Param[in] facts:  Strings explaining what happened, e.g. from
+    _scrapy_run_facts() or the browser path's page title / table count
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def _warn_no_records(site: str, facts: list) -> None:
+    detail = "; ".join(facts) if facts else "no further detail was available"
+    print(
+        f"WARNING: run_election_spider({site!r}) returned 0 records -- {detail}. "
+        f"Run ./probe_site.sh {site} to see what the parser sees.",
+        file=sys.stderr,
+    )
+
+
+"""
 Description: Runs the appropriate crawl path for a configured government
     election/candidate site and returns scraped candidates as a list of
     dicts, regardless of whether the site needs Scrapy or a real browser.
@@ -204,9 +256,16 @@ def run_election_spider(
         raw_records = parse_table(
             selector, config["table_parser"], config.get("table_parser_config", {})
         )
-        return build_candidate_records(
+        records = build_candidate_records(
             raw_records, site, config.get("state", ""), start_url
         )
+        if not records:
+            title = soup.title.get_text(strip=True) if soup.title else ""
+            _warn_no_records(site, [
+                f"the page at {start_url} had title {title!r} and "
+                f"{len(soup.find_all('table'))} table(s)"
+            ])
+        return records
 
     with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as tmp:
         output_path = tmp.name
@@ -237,6 +296,10 @@ def run_election_spider(
             line = line.strip()
             if line:
                 candidates.append(json.loads(line))
+    os.remove(output_path)
+
+    if not candidates:
+        _warn_no_records(site, _scrapy_run_facts(result.stderr))
 
     return candidates
 
