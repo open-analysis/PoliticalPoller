@@ -80,7 +80,7 @@ def run_news_spider(
     timeout: int = 1800,
 ) -> list:
     with tempfile.NamedTemporaryFile(
-        suffix=".jsonl", delete=False
+        suffix=".jsonl", delete=True
     ) as tmp:
         output_path = tmp.name
 
