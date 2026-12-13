@@ -9,6 +9,7 @@ ROOT_DIR=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 SCRAPER_DIR="${ROOT_DIR}/PoliticalPoller"
 VENV_DIR="${ROOT_DIR}/venv"
 DEPS_MARKER="${VENV_DIR}/.deps_installed"
+WEBSITE_DIR="${ROOT_DIR}/web"
 
 venv_setup() {
     # Create python virtual env
