@@ -76,6 +76,7 @@ class ElectionSpider(scrapy.Spider):
         self.table_parser = config["table_parser"]
         self.table_parser_config = config.get("table_parser_config", {})
         self.pagination_hint_regex = config.get("pagination_hint_regex")
+        self.page_size = config.get("page_size")
 
     """
     Description: Scrapy's callback for each start_url response; parses
@@ -86,15 +87,73 @@ class ElectionSpider(scrapy.Spider):
     LLM: claude-sonnet-5
     """
     def parse(self, response):
+        # Sites that page their grid through an ASP.NET postback but offer a
+        # page-size dropdown with an "All" choice: POST that choice once and
+        # parse the single full-length response (see _page_size_request()).
+        if self.page_size and not response.meta.get("page_size_set"):
+            request = self._page_size_request(response)
+            if request is not None:
+                yield request
+                return
+
         raw_records = parse_table(response.selector, self.table_parser, self.table_parser_config)
 
         # Shared with run_election_spider()'s browser-fetch path in
         # site_reader.py, so a Scrapy-crawled site and a browser-fetched
         # site yield identically-shaped records.
         records = build_candidate_records(raw_records, self.site, self.state, response.url)
+        self.logger.info("%s: parsed %d record(s)", response.url, len(records))
         self._warn_if_paged(response, len(records))
         for record in records:
             yield ElectionCandidateItem(**record)
+
+    """
+    Description: Builds the postback that switches a paged ASP.NET grid to
+        its largest page size, so every row arrives in one response. The
+        config's "page_size" gives {"select": <CSS selector for the page-size
+        <select>>, "value": <option value for "All">}. The postback target is
+        read from the select's onchange __doPostBack('<target>', ...) call
+        when it has one, else the select's own name (ASP.NET's AutoPostBack
+        default); the form's hidden fields (__VIEWSTATE, __EVENTVALIDATION,
+        ...) are carried over by FormRequest.from_response(), and no submit
+        button is "clicked" so another button's handler can't fire instead.
+        If the select isn't found, logs a warning and returns None so the
+        default page is parsed (the result is then incomplete).
+    Param[in] response:  The first-page Response
+    Param[out] request:  A FormRequest back to parse(), or None
+    Owner: @open-analysis
+    LLM: claude-sonnet-5.5
+    """
+    def _page_size_request(self, response):
+        selects = response.css(self.page_size["select"])
+        if not selects:
+            self.logger.warning(
+                "%s: page-size select %r not found; parsing the default page only, "
+                "so the result is probably incomplete.",
+                response.url, self.page_size["select"],
+            )
+            return None
+        select = selects[0]
+        name = select.attrib.get("name")
+        target = name
+        match = re.search(
+            r"""__doPostBack\(\s*\\?['"]([^'"\\]+)""", select.attrib.get("onchange", "")
+        )
+        if match:
+            target = match.group(1)
+        formdata = {
+            "__EVENTTARGET": target,
+            "__EVENTARGUMENT": "",
+            name: str(self.page_size["value"]),
+        }
+        return scrapy.FormRequest.from_response(
+            response,
+            formdata=formdata,
+            dont_click=True,
+            callback=self.parse,
+            meta={"page_size_set": True},
+            dont_filter=True,
+        )
 
     """
     Description: Some sites page their candidate grid through a postback

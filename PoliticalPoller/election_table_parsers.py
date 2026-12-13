@@ -312,6 +312,9 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                          are dropped (e.g. ballot-measure rows)
         skip_names       candidate names to drop (case-insensitive)
         min_header_matches  header labels a row needs to count as the header (2)
+        name_first_line  True: keep only the first line of the name cell as the
+                         candidate name. For sites (e.g. Illinois) whose name cell
+                         also holds the mailing address after <br> tags
     Param[out] records: dicts with office_level, office, candidate_name,
         party, website, file_date, filer_id, status
     LLM: claude-sonnet-5.5
@@ -358,6 +361,12 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                 return texts[idx] if idx is not None and idx < len(texts) else ""
 
             name = value("candidate_name")
+            if config.get("name_first_line"):
+                name_idx = columns.get("candidate_name")
+                if name_idx is not None and name_idx < len(cells):
+                    first = cells[name_idx].xpath("(.//text()[normalize-space()])[1]").get()
+                    if first:
+                        name = " ".join(first.split())
             if not name or name.lower() in skip_names:
                 continue
 

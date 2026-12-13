@@ -39,6 +39,10 @@ LLM: claude-sonnet-5
 #                 total pages); ElectionSpider warns when a page says there
 #                 are more pages than it fetched, so missing rows are never
 #                 silent.
+#   page_size     (optional) {"select": <CSS for the grid's page-size dropdown>,
+#                 "value": <its "All" option>}; ElectionSpider first posts that
+#                 choice so one response holds every row (see
+#                 ElectionSpider._page_size_request()).
 VERIFICATION_LEVELS = ("layout_observed", "url_only")
 
 # Washington: county filter ids are the alphabetical position of the county
@@ -183,12 +187,26 @@ ELECTION_SITE_CONFIGS = {
     "il": {
         "state": "Illinois",
         "allowed_domains": ["www.elections.il.gov"],
-        "start_urls": ["https://www.elections.il.gov/ElectionOperations/CandidateList.aspx"],
+        # ElectionID is the site's own token for the 11/3/2026 GENERAL ELECTION,
+        # taken from the link on CandidateOfficeFilingSearch.aspx. The bare
+        # CandidateList.aspx (no ElectionID) returns the site's error page with
+        # HTTP 200, which is why the old config silently yielded 0 records.
+        "start_urls": ["https://www.elections.il.gov/ElectionOperations/CandidateList.aspx?ElectionID=sejIrI%2bQmww%3d"],
         "requires_browser": False,
         "table_parser": "header_table",
-        "table_parser_config": {"group_rows": "office"},
-        "verification": "url_only",
-        "notes": "ASP.NET WebForms; the election is chosen through a form (postback), so a plain GET may show nothing. Chicago and county lists are separate sites.",
+        # The Name cell also holds the mailing address after <br> tags on some lists.
+        "table_parser_config": {"name_first_line": True},
+        # The grid shows 10 rows per page; "All" (32767) returns every row at once.
+        "page_size": {"select": "select[id$='_PageSize']", "value": "32767"},
+        "verification": "layout_observed",
+        "notes": (
+            "Columns: Name, Write-In, Objection Pending, Office, Party, File Date, Status. "
+            "The election is chosen by the ElectionID token in the URL (general 11/3/2026 = 559 "
+            "filings at last check; the 4/6/2027 consolidated election has its own ID). The ID "
+            "looks like an encrypted token and may change; if the result is 0 records or the "
+            "wrong election, get the current link from CandidateOfficeFilingSearch.aspx. Party is "
+            "blank for nonpartisan/local offices, and Write-In status is not captured."
+        ),
     },
     "ak": {
         "state": "Alaska",
