@@ -34,7 +34,7 @@ pp_setup() {
         fi
     fi
 
-    # Outputs (candidate_data/, candidate_results_*.json, playwright_profile/)
+    # Outputs (data/, candidate_results_*.json, playwright_profile/)
     # land in the repo root.
     cd "${ROOT_DIR}"
 }

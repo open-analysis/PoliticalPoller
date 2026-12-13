@@ -1,0 +1,58 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<p class="crumbs"><a href="{{ request.rel_url('home') }}">Sites</a> / {{ state }}</p>
+<h1>{{ state }}</h1>
+<p class="lede">{{ candidate_count }} candidate{{ '' if candidate_count == 1 else 's' }} across {{ offices|length }} office{{ '' if offices|length == 1 else 's' }}.</p>
+
+<label class="filter">Filter
+  <input type="search" id="filter" placeholder="Name, office, or party" autocomplete="off">
+</label>
+<p id="filter-empty" class="muted" hidden>Nothing matches that filter.</p>
+
+{% for group in offices %}
+<section class="office" data-office>
+  <h2>{{ group.office }}{% if group.office_level %} <span class="tag">{{ group.office_level }}</span>{% endif %}</h2>
+  <div class="table-scroll">
+  <table class="grid aligned">
+    <colgroup><col class="c-name"><col class="c-party"><col class="c-filed"><col class="c-status"><col class="c-web"></colgroup>
+    <thead><tr><th>Candidate</th><th>Party</th><th>Filed</th><th>Status</th><th>Website</th></tr></thead>
+    <tbody>
+    {% for c in group.candidates %}
+      <tr data-search="{{ (c.candidate_name ~ ' ' ~ group.office ~ ' ' ~ c.party ~ ' ' ~ c.status)|lower }}">
+        <td><a href="{{ request.rel_url('candidate', site=site, cid=c.candidate_id) }}">{{ c.candidate_name }}</a></td>
+        <td>{{ c.party or '–' }}</td>
+        <td>{{ c.file_date or '–' }}</td>
+        <td>{{ c.status or '–' }}</td>
+        <td>{% if c.website %}<a href="{{ c.website }}" rel="noopener noreferrer nofollow">site ↗</a>{% else %}–{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var box = document.getElementById('filter');
+    var none = document.getElementById('filter-empty');
+    if (!box) return;
+    box.addEventListener('input', function () {
+      var q = box.value.trim().toLowerCase(), shown = 0;
+      document.querySelectorAll('[data-office]').forEach(function (section) {
+        var any = false;
+        section.querySelectorAll('tbody tr').forEach(function (row) {
+          var hit = !q || row.getAttribute('data-search').indexOf(q) !== -1;
+          row.hidden = !hit;
+          any = any || hit;
+        });
+        section.hidden = !any;
+        if (any) shown++;
+      });
+      none.hidden = shown !== 0;
+    });
+  })();
+</script>
+{% endblock %}

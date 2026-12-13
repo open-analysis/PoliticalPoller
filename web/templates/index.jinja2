@@ -1,0 +1,35 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<h1>Candidates and news</h1>
+{% if sites %}
+<p class="lede">What the spiders have saved so far, one row per site.</p>
+<div class="table-scroll">
+<table class="grid">
+  <thead>
+    <tr><th>State / site</th><th class="num">Candidates</th><th class="num">Offices</th><th class="num">News articles</th><th>Last updated</th></tr>
+  </thead>
+  <tbody>
+  {% for s in sites %}
+    <tr>
+      <td>
+        {% if s.candidates %}<a href="{{ request.rel_url('state', site=s.site) }}">{{ s.state }}</a>
+        {% else %}{{ s.state }}{% endif %}
+        <span class="muted">({{ s.site }})</span>
+      </td>
+      <td class="num">{{ s.candidates or '–' }}</td>
+      <td class="num">{{ s.offices or '–' }}</td>
+      <td class="num">{{ s.news or '–' }}</td>
+      <td>{{ s.updated or '–' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p><a href="{{ request.rel_url('news') }}">All saved news articles →</a></p>
+{% else %}
+<div class="empty">
+  <p><strong>No saved data found.</strong></p>
+  <p>Run a spider first, for example <code>./sync_candidates.sh -s mn</code>, then rebuild this site.</p>
+</div>
+{% endif %}
+{% endblock %}

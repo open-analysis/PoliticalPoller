@@ -1,0 +1,5 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<h1>Page not found</h1>
+<p>That page isn't part of this site. <a href="{{ request.rel_url('home') }}">Back to the list of sites</a>.</p>
+{% endblock %}

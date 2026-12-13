@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} · PoliticalPoller</title>
+  <link rel="stylesheet" href="{{ request.rel_static('site.css') }}">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="{{ request.rel_url('home') }}">PoliticalPoller</a>
+      <nav>
+        <a href="{{ request.rel_url('home') }}">Sites</a>
+        <a href="{{ request.rel_url('news') }}">News</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    <div class="wrap">
+      Data is scraped from public election sites and news sites. It is not a comprehensive
+      list of information about any candidate, and nothing here is an endorsement of any candidate.
+      Check the source site before relying on it.
+    </div>
+  </footer>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

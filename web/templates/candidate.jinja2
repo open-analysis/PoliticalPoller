@@ -1,0 +1,40 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<p class="crumbs">
+  <a href="{{ request.rel_url('home') }}">Sites</a> /
+  <a href="{{ request.rel_url('state', site=site) }}">{{ state }}</a> /
+  {{ candidate.candidate_name }}
+</p>
+<h1>{{ candidate.candidate_name }}</h1>
+<p class="lede">
+  {{ state }}{% if candidate.cycles %} · cycle{{ '' if candidate.cycles|length == 1 else 's' }} {{ candidate.cycles|join(', ') }}{% endif %}
+  {% if candidate.first_seen %}<br><span class="muted">First seen {{ candidate.first_seen[:10] }}{% if candidate.last_seen %}, last seen {{ candidate.last_seen[:10] }}{% endif %}</span>{% endif %}
+</p>
+
+<h2>Filings</h2>
+{% for o in offices %}
+<section class="filing">
+  <h3>{{ o.office }}{% if o.office_level %} <span class="tag">{{ o.office_level }}</span>{% endif %}</h3>
+  <dl>
+    <dt>Party</dt><dd>{{ o.party or '–' }}</dd>
+    <dt>Election cycle</dt><dd>{{ o.cycle or '–' }}</dd>
+    <dt>Filed</dt><dd>{{ o.file_date or '–' }}</dd>
+    <dt>Status</dt><dd>{{ o.status or '–' }}</dd>
+    <dt>Campaign website</dt>
+    <dd>{% if o.website %}<a href="{{ o.website }}" rel="noopener noreferrer nofollow">{{ o.website }}</a>{% else %}–{% endif %}</dd>
+    <dt>Source</dt>
+    <dd>{% if o.source_url %}<a href="{{ o.source_url }}" rel="noopener noreferrer nofollow">election site ↗</a>{% else %}–{% endif %}</dd>
+  </dl>
+  {% if o.history %}
+  <details>
+    <summary>Earlier filings for this office ({{ o.history|length }})</summary>
+    <ul>
+    {% for h in o.history %}
+      <li>{{ h.get('cycle') or '' }} {{ h.get('party') or '' }} {{ h.get('file_date') or '' }}</li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

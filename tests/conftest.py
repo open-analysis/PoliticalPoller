@@ -12,6 +12,7 @@ import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PKG = os.path.join(ROOT, "PoliticalPoller")
+WEB = os.path.join(ROOT, "web")
 for path in (PKG, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)

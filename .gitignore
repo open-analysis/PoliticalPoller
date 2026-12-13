@@ -221,3 +221,4 @@ test/
 playwright_profile/
 
 data/
+candidate_results_*.json

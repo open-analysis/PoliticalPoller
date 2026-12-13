@@ -1,0 +1,25 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<h1>News</h1>
+{% if sections %}
+<p class="lede">Articles saved by the news spider, newest first. Links go to the publisher.</p>
+{% for section in sections %}
+<section>
+  <h2>{{ section.site }} <span class="muted">({{ section.articles|length }})</span></h2>
+  <ul class="articles">
+  {% for a in section.articles %}
+    <li>
+      {% if a.url %}<a href="{{ a.url }}" rel="noopener noreferrer nofollow">{{ a.title }}</a>{% else %}{{ a.title }}{% endif %}
+      {% if a.published_date %}<span class="muted"> · {{ a.published_date[:10] }}</span>{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endfor %}
+{% else %}
+<div class="empty">
+  <p><strong>No saved news yet.</strong></p>
+  <p>Run <code>./run_news_spider.sh -s cnn</code> to collect some, then rebuild this site.</p>
+</div>
+{% endif %}
+{% endblock %}
