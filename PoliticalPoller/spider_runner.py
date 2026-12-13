@@ -12,6 +12,7 @@ LLM: claude-sonnet-5
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,13 @@ Param[in] location:     Only return articles whose title mentions this
 Param[in] project_dir:  Path to the PoliticalPoller project (the directory
     containing scrapy.cfg)
 Param[in] timeout:      Max seconds to let the crawl run before killing it
+Param[in] save:         If True (default), merge everything the crawl
+    scraped into candidate_store's news store (news_<site>.json in
+    store_dir, alongside the candidates_<site>.json election files).
+    The *unfiltered* scrape is saved, so the store stays a complete record
+    of the site regardless of what filters this call used.
+Param[in] store_dir:    Directory the per-site JSON files live in; None
+    uses candidate_store.DEFAULT_STORE_DIR (the same one election data uses)
 Param[out] articles:    List of dicts (title, url, site, published_date,
     scraped_at), one per scraped article matching every given filter (or
     every scraped article, if no filters were given)
@@ -78,9 +86,11 @@ def run_news_spider(
     location: str = None,
     project_dir: str = "PoliticalPoller",
     timeout: int = 1800,
+    save: bool = True,
+    store_dir: str = None,
 ) -> list:
     with tempfile.NamedTemporaryFile(
-        suffix=".jsonl", delete=True
+        suffix=".jsonl", delete=False
     ) as tmp:
         output_path = tmp.name
 
@@ -116,6 +126,20 @@ def run_news_spider(
             line = line.strip()
             if line:
                 articles.append(json.loads(line))
+    os.remove(output_path)
+
+    if save:
+        sys.path.append(project_dir)
+        import candidate_store
+
+        kwargs = {} if store_dir is None else {"store_dir": store_dir}
+        summary = candidate_store.upsert_news_articles(site, articles, **kwargs)
+        print(
+            f"Saved news for {site!r} to {summary['path']}: "
+            f"{len(summary['new_articles'])} new, "
+            f"{len(summary['updated_articles'])} updated, "
+            f"{summary['unchanged']} unchanged ({summary['total']} total on file)."
+        )
 
     if candidate or election or location:
         articles = [

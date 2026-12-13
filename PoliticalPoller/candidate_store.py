@@ -189,6 +189,108 @@ def save_candidate_store(site: str, store: dict, store_dir: str = DEFAULT_STORE_
 
 
 """
+Description: Builds the on-disk path for a site's saved news articles file,
+    creating store_dir if it doesn't exist yet. Lives in the same
+    directory as the per-site candidate files (candidates_<site>.json) so
+    all of a site's scraped data is in one place.
+Param[in] site:       News site key from PoliticalPoller/site_configs.py,
+    e.g. "cnn"
+Param[in] store_dir:  Directory the per-site JSON files live in
+Param[out] path:      Path to that site's news_<site>.json file
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def _news_path(site: str, store_dir: str = DEFAULT_STORE_DIR) -> str:
+    os.makedirs(store_dir, exist_ok=True)
+    return os.path.join(store_dir, f"news_{site}.json")
+
+
+"""
+Description: Loads a news site's saved articles from disk.
+Param[in] site:       News site key, e.g. "cnn"
+Param[in] store_dir:  Directory the per-site JSON files live in
+Param[out] store:     Dict keyed by article url (or title, if an article has
+    no url) -> article record (title, url, site, published_date,
+    scraped_at, first_seen, last_seen). Empty if nothing saved yet.
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def load_news_store(site: str, store_dir: str = DEFAULT_STORE_DIR) -> dict:
+    path = _news_path(site, store_dir)
+    if not os.path.exists(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+"""
+Description: Writes a news store dict back to disk for a site.
+Param[in] site:       News site key, e.g. "cnn"
+Param[in] store:      Dict as returned by load_news_store() /
+    upsert_news_articles()
+Param[in] store_dir:  Directory the per-site JSON files live in
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def save_news_store(site: str, store: dict, store_dir: str = DEFAULT_STORE_DIR) -> None:
+    path = _news_path(site, store_dir)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(store, f, indent=2, sort_keys=True)
+
+
+"""
+Description: Merges freshly scraped news articles into a site's saved news
+    store: articles already on file (matched by url) get their fields
+    refreshed and last_seen bumped, new articles are added with
+    first_seen/last_seen set, and nothing is deleted just because one run
+    didn't see it -- same never-delete policy as upsert_candidates(), since
+    a front page rotating an article off isn't the article disappearing.
+    scraped_at changes every run by definition, so it's ignored when
+    deciding whether an article counts as "updated".
+Param[in] site:       News site key, e.g. "cnn"
+Param[in] articles:   List of article dicts, as returned by the news spider
+Param[in] store_dir:  Directory the per-site JSON files live in
+Param[out] summary:   Dict with "new_articles" / "updated_articles" (lists
+    of urls), "unchanged" (a count), "total" (articles now on file), and
+    "path" (the file written)
+Owner: @open-analysis
+LLM: claude-sonnet-5.5
+"""
+def upsert_news_articles(site: str, articles: list, store_dir: str = DEFAULT_STORE_DIR) -> dict:
+    now = datetime.now(timezone.utc).isoformat()
+    store = load_news_store(site, store_dir)
+    new_articles, updated_articles, unchanged = [], [], 0
+
+    for article in articles:
+        key = article.get("url") or article.get("title")
+        if not key:
+            continue
+        existing = store.get(key)
+        if existing is None:
+            store[key] = {**article, "first_seen": now, "last_seen": now}
+            new_articles.append(key)
+            continue
+        changed = any(
+            existing.get(k) != v for k, v in article.items() if k != "scraped_at"
+        )
+        existing.update(article)
+        existing["last_seen"] = now
+        if changed:
+            updated_articles.append(key)
+        else:
+            unchanged += 1
+
+    save_news_store(site, store, store_dir)
+    return {
+        "new_articles": new_articles,
+        "updated_articles": updated_articles,
+        "unchanged": unchanged,
+        "total": len(store),
+        "path": _news_path(site, store_dir),
+    }
+
+
+"""
 Description: Returns every saved candidate whose candidate_name contains
     `name` (case-insensitive substring match), across all offices they've
     ever been recorded for on that site.
