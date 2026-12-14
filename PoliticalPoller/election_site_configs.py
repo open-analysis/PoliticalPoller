@@ -370,6 +370,20 @@ def get_election_site_config(site: str) -> dict:
     try:
         return ELECTION_SITE_CONFIGS[site]
     except KeyError:
+        # County sub-sites of a county state (county_site_configs.py), e.g. "tx_harris".
+        try:
+            import county_site_configs as _csc
+        except ImportError:
+            from PoliticalPoller import county_site_configs as _csc
+        source = _csc.find_source(site)
+        if source and source["kind"] == "html":
+            return source["config"]
+        if site in _csc.COUNTY_STATES:
+            raise ValueError(
+                f"{site!r} is a county state (county_site_configs.py): its counties are separate "
+                f"sources. Sync it with ./sync_candidates.sh -s {site}; check it with "
+                f"./check_states.sh {site}; probe one county with ./probe_site.sh {site}_<county>."
+            )
         try:
             from document_site_configs import DOCUMENT_SITE_CONFIGS
         except ImportError:

@@ -117,9 +117,12 @@ def state_view(request):
     parties = sorted({c["party"] for g in offices for c in g["candidates"] if c["party"]}, key=str.lower)
     levels = sorted({c["office_level"] or g["office_level"] for g in offices for c in g["candidates"]
                      if c["office_level"] or g["office_level"]}, key=str.lower)
+    counties = sorted({c["county"] for g in offices for c in g["candidates"] if c["county"]}, key=str.lower)
     return {
         "parties": parties,
         "levels": levels,
+        "counties": counties,
+        "county_coverage": request.data.county_coverage(site),
         "page_title": request.data.state_name(site),
         "site": site,
         "state": request.data.state_name(site),

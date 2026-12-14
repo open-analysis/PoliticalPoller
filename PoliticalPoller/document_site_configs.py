@@ -141,4 +141,12 @@ def get_document_site_config(site: str) -> dict:
     try:
         return DOCUMENT_SITE_CONFIGS[site]
     except KeyError:
+        # County sub-sites of a county state (county_site_configs.py), e.g. "oh_franklin".
+        try:
+            import county_site_configs as _csc
+        except ImportError:
+            from PoliticalPoller import county_site_configs as _csc
+        source = _csc.find_source(site)
+        if source and source["kind"] == "document":
+            return source["config"]
         raise ValueError(f"Unknown document site {site!r}. Known: {sorted(DOCUMENT_SITE_CONFIGS)}")

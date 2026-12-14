@@ -236,6 +236,8 @@ Param[in] project_dir:   Path to the PoliticalPoller project (only used
 Param[in] headless:      Only used for the browser path; pass False once
     if a site starts blocking, to solve a CAPTCHA manually
 Param[in] timeout:       Max seconds for the Scrapy path before killing it
+Param[in] store_dir:    County states only: where county_status_<state>.json
+    is written (None = "data")
 Param[out] candidates:   List of dicts, each with: site, state,
     office_level, office, candidate_name, party, website, file_date,
     source_url, scraped_at
@@ -247,15 +249,32 @@ def run_election_spider(
     project_dir: str = "PoliticalPoller",
     headless: bool = True,
     timeout: int = 1800,
+    store_dir: str = None,
 ) -> list:
     sys.path.append(project_dir)
     from election_site_configs import ELECTION_SITE_CONFIGS, get_election_site_config
     from election_table_parsers import build_candidate_records, parse_table
 
-    # Document states (PDF/XLSX/CSV lists) have their own reader.
+    # County states (TX, OH): every configured county, merged.
+    import county_site_configs
+    if site in county_site_configs.COUNTY_STATES:
+        import county_runner
+        records, report = county_runner.run_county_state(
+            site, store_dir=store_dir or "data", headless=headless,
+            timeout=min(timeout, 900))
+        if report["failed"]:
+            print(f"WARNING: {site}: {len(report['failed'])} of {report['sources']} source(s) failed: "
+                  + "; ".join(f"{k} ({e})" for k, e in report["failed"][:10]), file=sys.stderr)
+        if not records:
+            _warn_no_records(site, [f"{report['sources']} county source(s) configured of "
+                                    f"{report['counties']} counties; none returned records"])
+        return records
+
+    # Document states (PDF/XLSX/CSV lists) and document county sources have their own reader.
     if site not in ELECTION_SITE_CONFIGS:
         from document_site_configs import DOCUMENT_SITE_CONFIGS
-        if site in DOCUMENT_SITE_CONFIGS:
+        source = county_site_configs.find_source(site)
+        if site in DOCUMENT_SITE_CONFIGS or (source and source["kind"] == "document"):
             import document_reader
             records = document_reader.run_document_site(site)
             if not records:
@@ -366,7 +385,7 @@ def sync_election_candidates(
     import candidate_store
 
     fresh_records = run_election_spider(
-        site, project_dir=project_dir, headless=headless, timeout=timeout
+        site, project_dir=project_dir, headless=headless, timeout=timeout, store_dir=store_dir
     )
 
     kwargs = {}

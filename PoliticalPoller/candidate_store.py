@@ -141,13 +141,19 @@ Param[out] collisions:    Dict of name_state_key -> sorted list of the
 Owner: @open-analysis
 LLM: claude-sonnet-5
 """
+def _identity_scope(record: dict) -> str:
+    """What a candidate's identity is scoped to: the record's identity_scope
+    (a county, for county races in county states) or else its state."""
+    return record.get("identity_scope") or record.get("state")
+
+
 def _detect_collisions(fresh_records: list) -> dict:
     offices_by_key = defaultdict(set)
     for record in fresh_records:
         name = record.get("candidate_name")
         if not name:
             continue
-        key = _name_state_key(name, record.get("state"))
+        key = _name_state_key(name, _identity_scope(record))
         offices_by_key[key].add(record.get("office") or "Unknown Office")
 
     return {key: sorted(offices) for key, offices in offices_by_key.items() if len(offices) > 1}
@@ -326,7 +332,7 @@ _REVIEW_KEY = "_review"
 # office. Not candidate_name/state (the identity itself) or that office's
 # first_seen (set once, the first time we see them running for it).
 _UPDATABLE_OFFICE_FIELDS = ("office_level", "party", "website", "file_date", "source_url", "cycle", "status",
-                            "write_in")
+                            "write_in", "county")
 
 
 """
@@ -598,11 +604,14 @@ def upsert_candidates(
             continue  # not a real row -- nothing to key or save
 
         state = record.get("state")
+        # County states (county_runner.py) scope county races' identity to the
+        # county: "Texas/Harris County". Everything else uses the state.
+        scope = _identity_scope(record)
         office = record.get("office") or "Unknown Office"
-        name_state_key = _name_state_key(name, state)
+        name_state_key = _name_state_key(name, scope)
         filer_id = _clean(record.get("filer_id")) or None
         cycle = _extract_cycle(record)
-        plain_cid = candidate_hash(name, state)
+        plain_cid = candidate_hash(name, scope)
         pending_flags = []  # (kind, detail) -- recorded once cid is final
 
         if filer_id:
@@ -617,17 +626,17 @@ def upsert_candidates(
                         pending_flags.append(("split_conflict",
                             f"{name}: new filer_id {filer_id} not attached to the existing name-only "
                             f"record (party and website both differ); kept separate"))
-                        cid = candidate_hash(name, state, extra=f"filer:{filer_id}")
+                        cid = candidate_hash(name, scope, extra=f"filer:{filer_id}")
                     else:
                         cid = plain_cid  # adopt: attach the ID to their history
                 else:
-                    cid = candidate_hash(name, state, extra=f"filer:{filer_id}")
+                    cid = candidate_hash(name, scope, extra=f"filer:{filer_id}")
         elif name_state_key in known_collisions:
             holder = store.get(plain_cid)
             if isinstance(holder, dict) and office in holder.get("offices", {}):
                 cid = plain_cid
             else:
-                cid = candidate_hash(name, state, extra=office)
+                cid = candidate_hash(name, scope, extra=office)
         else:
             cid = plain_cid
             existing = store.get(cid)
@@ -636,7 +645,7 @@ def upsert_candidates(
                 pending_flags += found
                 if split:
                     known_collisions.add(name_state_key)
-                    cid = candidate_hash(name, state, extra=office)
+                    cid = candidate_hash(name, scope, extra=office)
                     collision_labels.append(
                         f"{name}: split into a separate record for {office} (cycle {cycle}) -- party and "
                         f"website both differ from their earlier filing")
@@ -651,6 +660,7 @@ def upsert_candidates(
                 "candidate_name": name,
                 "site": site,
                 "state": state,
+                **({"county": record["county"]} if record.get("county") else {}),
                 "first_seen": now,
                 "last_seen": now,
                 "cycles": [],

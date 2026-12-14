@@ -13,6 +13,7 @@ Centralized site grab upcoming politician information \
 | `PoliticalPoller/news_outlets.py` | The news outlets scraped: local, statewide and national (see News Outlets) |
 | `PoliticalPoller/news_matcher.py` | Links saved articles to the candidates they name (`data/mentions_<site>.json`) |
 | `PoliticalPoller/document_reader.py`, `document_site_configs.py` | PDF/XLSX/CSV candidate lists (document states) |
+| `PoliticalPoller/county_site_configs.py`, `county_runner.py`, `county_discovery.py`, `county_data/` | County states (TX, OH): every county listed, per-county sources, the merged run, website discovery (see County States) |
 | `PoliticalPoller/link_checker.py` | Checks candidates' campaign-website links; removes dead or wrong ones on request |
 | `PoliticalPoller/compress.py` | Gzips old raw crawl output |
 | `web/` | The website builder (Pyramid): `build_site.py` (app, static build, CLI), `site_data.py` (reads the saved data), `templates/`, `static/` (see Website) |
@@ -139,6 +140,18 @@ To add an outlet, add an entry to `news_outlets.py`; its key becomes a news site
 - a local or state outlet is only matched against candidates in the states it covers; a national outlet against every state, and a name on file in two states is stored for both but marked **ambiguous**.
 
 Mentions are saved in `data/mentions_<site>.json` (never deleted automatically) and shown on each candidate's page under "In the news".
+
+## County States
+Texas and Ohio keep candidate filings county by county (254 Texas counties, 88 Ohio boards of elections), so each is scraped as many small sources merged into **one store per state** (`data/candidates_tx.json`, `..._oh.json`). Nothing about parsing is county-specific: each source is an ordinary HTML election site or document, read by the same readers as every other state.
+
+- **Every county is listed.** `PoliticalPoller/county_data/tx.csv` and `oh.csv` have one row per county (from the Census FIPS list), so coverage is always measured against the whole state. A county is configured by filling in its row: `kind` (`document` or `html`), `landing_url` + `link_pattern` (a document found fresh each run) or `start_url`, and `verification`. No code needed. Anything a row can't say (`header_aliases`, PDF table settings, `requires_browser`) goes in `COUNTY_OVERRIDES` in `county_site_configs.py`.
+- **Sub-sites.** Each source has a key `<state>_<county>` (`tx_harris`, `oh_franklin`, `tx_statewide`) that works anywhere a site key does: `./probe_site.sh tx_statewide`, `./check_states.sh tx_harris`.
+- **One run per state.** `./sync_candidates.sh -s tx` (and the all-states run) scrapes the statewide list and every configured county, one at a time; a failing county is recorded and the rest go on. Per-county results, with each county's last success, go to `data/county_status_<state>.json`.
+- **Shared races vs county races.** The same Governor race appears on every county's list; "Constable, Precinct 1" exists in every county but is a different race in each. Offices matching the state's `statewide_office_patterns` (federal, statewide, appellate courts, legislative and multi-county districts) keep their name and merge across counties. Every other office is renamed `<County>: <office>` and its candidates' identity is scoped to the county, so two different John Smiths running for constable in two counties never merge into one person. A repeat listing of a shared race is dropped, keeping the first source (the statewide list when there is one).
+- **Finding the rest.** `python3 PoliticalPoller/cli.py counties tx --discover` reads the state's directory of county election offices (Texas SOS county list; Ohio SOS boards directory), matches each county to its website, fetches it, and lists the candidate-list links it finds, written to `data/county_discovery/`. `--apply` saves the found websites into the CSV; `--apply-kind` also configures counties whose site links a candidate document (`verification=discovered`). Then run `./check_states.sh tx` to see which parse.
+- **Status.** `cli.py counties tx [--all]` shows coverage and each county's last result; `./check_states.sh tx [--max-counties N]` checks each configured county live; the state's web page has a county filter and says how many counties are covered.
+
+Seeded (not yet checked live): Texas's statewide TEAM list plus Harris, Dallas, Tarrant, Bexar and Travis; Ohio's Franklin, Cuyahoga, Hamilton, Summit, Montgomery and Lucas. Each is pointed at the county election office's home page with a generic "candidate" link pattern, so expect to adjust them from the state check's report.
 
 ## Document States
 States that publish only PDF/XLSX/CSV lists are configured in `document_site_configs.py` and read by `document_reader.py`: the current file is found from a landing page each run (several states rename the file with every update; the link that matches `link_pattern` wins by `prefer` words, then newest year, then newest date in the file name), then parsed (pdfplumber, openpyxl or csv) with the same header-text column mapping as the HTML states (`election_table_parsers.parse_rows()`). Records look exactly like the HTML states', so `sync_candidates.sh -s md` and the all-states run treat them the same.
@@ -362,6 +375,7 @@ CI (`.github/workflows/tests.yml`) runs the suite on every push and pull request
 | `test_state_check.py` | the state check: page ratings, past-election detection, election choices, document and landing checks, news outlet checks, robots.txt, the report and exit status |
 | `test_new_parser_options.py` | the FL/MO/DE layouts, write-in, `parse_rows()`, postback paging, index-link following |
 | `test_pipeline_parts.py` | document reader, state/outlet registries, news feed mode (RSS/Atom/sitemaps, discovery), mention matching, link checker, compression, file readers, `find_political_assoc()`, the CLI |
+| `test_county_states.py` | county states: the county registry, shared vs county races, the county runner and its status file, county-scoped identity in the store, the county check, discovery, the county filter on the website |
 | `test_run_all.py` | the all-states run end to end with fake scrapers: new-candidate reporting, failures, news window, lock, site build |
 
 Not unit-tested: the real-browser fetchers (`fetch_soup_persistent_browser`, `fetch_soup_playwright`), the generated Scrapy `settings.py`/`middlewares.py`, and the `__main__` block.
@@ -450,7 +464,7 @@ Open issues for:
     - ~~add postback support for the remaining paged or form-driven sites~~ (WA and BPro pagers done). Still to do: KY county filings and MO's election choice (form posts, not pagers)
     - add the remaining ~18 live-HTML states (`./check_states.sh` lists the candidate links on each one's landing page)
 2. ~~Add document parsing (PDF/XLSX) for the 16 states that publish only documents; follow landing-page links since filenames change~~ (`document_reader.py`; MD, ME, IA, NC, WY, WI, CO, NH configured). Still to do: AL, CA, CT, IN, NE, NJ, NY, TN, WV, and checking the 7 unverified configs
-3. Handle county-decentralized states (TX, OH)
+3. ~~Handle county-decentralized states (TX, OH)~~ (County States). Still to do: run discovery, check the seeded counties live, and fill in the remaining 249 Texas / 82 Ohio counties
 4. ~~Test each state site for bot protection and ASP.NET ViewState/postback handling~~ (`check_states.sh` rates BLOCKED / NO_TABLES / paged)
 5. ~~Add news site configs beyond `cnn` (local and state organizations first, per `sitePolicy.md`)~~ (`news_outlets.py`). Still to do: confirm the discovered feeds (`./check_states.sh --news-only`) and mark them `verified`
 6. Add candidate summarizer sites from `sitePolicy.md` (knowyourvotes.com, whoisrunning.org, kyc.vote, theballotbrief.com, ballotmatch.org)

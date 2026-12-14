@@ -175,14 +175,17 @@ class TestMain:
         assert sc.main(["atlantis", "--out", str(tmp_path)], fetcher=FakeFetcher(), today=TODAY) == 2
 
     def test_targets_cover_all_fifty_states_plus_dc(self):
-        sites, docs, landings, unknown = sc.select_targets([])
-        covered = set(sites) | set(docs) | {e["abbr"] for e in landings}
-        assert len(sites) + len(docs) + len(landings) == 51 and not unknown
+        sites, docs, county_states, landings, unknown = sc.select_targets([])
+        covered = set(sites) | set(docs) | set(county_states) | {e["abbr"] for e in landings}
+        assert len(sites) + len(docs) + len(county_states) + len(landings) == 51 and not unknown
+        assert county_states == ["tx", "oh"]
         assert "example_open_state" not in covered
 
     def test_names_resolve_by_code_name_or_key(self):
-        sites, docs, landings, unknown = sc.select_targets(["WA", "Maryland", "nd", "Georgia"])
-        assert sites == ["wa", "nd"] and docs == ["md"] and [e["abbr"] for e in landings] == ["GA"]
+        sites, docs, counties, landings, unknown = sc.select_targets(["WA", "Maryland", "nd", "Georgia", "Texas",
+                                                                      "oh_franklin", "tx_statewide"])
+        assert sites == ["wa", "nd", "tx_statewide"] and docs == ["md", "oh_franklin"]
+        assert counties == ["tx"] and [e["abbr"] for e in landings] == ["GA"]
 
 
 class TestFetcherRobots:

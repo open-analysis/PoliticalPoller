@@ -96,7 +96,8 @@ class TestRegistries:
 
     def test_available_states_have_a_scraper(self):
         avail = state_registry.available_states()
-        assert all(s.get("election_site") or s.get("document_site") for s in avail)
+        assert all(state_registry.scraper_key(s) for s in avail)
+        assert {"TX", "OH"} <= {s["abbr"] for s in avail}
         assert {"MN", "WA", "MD", "ME"} <= {s["abbr"] for s in avail}
 
     def test_registry_points_at_real_configs(self):

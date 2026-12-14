@@ -27,7 +27,9 @@ Description: Walks every state and checks that its spider still works,
       incomplete    the page is paged and only page 1 is read
 
     States with a document reader (document_site_configs.py) have their
-    landing page fetched and their PDF/XLSX parsed the same way. States
+    landing page fetched and their PDF/XLSX parsed the same way. County
+    states (TX, OH; county_site_configs.py) have every configured county
+    checked one by one and rolled up, with their county coverage. States
     with no scraper yet get their landing page fetched and the candidate
     list links on it listed, which is the starting point for adding them.
 
@@ -62,7 +64,8 @@ from urllib.robotparser import RobotFileParser
 from parsel import Selector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from election_site_configs import ELECTION_SITE_CONFIGS  # noqa: E402
+from election_site_configs import ELECTION_SITE_CONFIGS, get_election_site_config  # noqa: E402
+import county_site_configs  # noqa: E402
 from election_table_parsers import parse_table  # noqa: E402
 import state_registry  # noqa: E402
 
@@ -460,7 +463,7 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
                browser_fetch_fn=None) -> dict:
     today = today or date.today()
     browser_fetch_fn = browser_fetch_fn or browser_fetch
-    config = ELECTION_SITE_CONFIGS[site]
+    config = get_election_site_config(site)  # also resolves county sub-sites ("tx_harris")
     urls = list(config["start_urls"])[: max_urls or None]
     ready = config.get("ready_selector", "table")
     pages = []
@@ -558,20 +561,23 @@ Description: Works out which checks to run from the names given on the
     command line (site keys, postal codes or state names; nothing = all).
 Param[in] names:  List of strings
 Param[in] include_unconfigured:  Also check states with no scraper
-Param[out] (sites, landing_entries, unknown_names)
+Param[out] (sites, document_sites, county_states, landing_entries,
+    unknown_names); county sub-sites ("tx_harris") go in sites or
+    document_sites by their kind
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
 def select_targets(names: list, include_unconfigured: bool = True):
     real_sites = [s for s in ELECTION_SITE_CONFIGS if not s.startswith("example")]
     doc_sites = _document_sites()
+    county_states = list(county_site_configs.COUNTY_STATES)
     if not names:
         sites = real_sites
         docs = list(doc_sites)
         landings = [e for _, e in sorted(state_registry.STATES.items())
-                    if not e.get("election_site") and not e.get("document_site")] if include_unconfigured else []
-        return sites, docs, landings, []
-    sites, docs, landings, unknown = [], [], [], []
+                    if not state_registry.scraper_key(e)] if include_unconfigured else []
+        return sites, docs, county_states, landings, []
+    sites, docs, counties, landings, unknown = [], [], [], [], []
     for name in names:
         key = name.strip()
         if key.lower() in real_sites:
@@ -580,6 +586,10 @@ def select_targets(names: list, include_unconfigured: bool = True):
         if key.lower() in doc_sites:
             docs.append(key.lower())
             continue
+        source = county_site_configs.find_source(key.lower())
+        if source:  # one county of a county state, e.g. tx_harris
+            (sites if source["kind"] == "html" else docs).append(key.lower())
+            continue
         entry = state_registry.find_state(key)
         if entry is None:
             unknown.append(name)
@@ -587,9 +597,11 @@ def select_targets(names: list, include_unconfigured: bool = True):
             sites.append(entry["election_site"])
         elif entry.get("document_site"):
             docs.append(entry["document_site"])
+        elif entry.get("county_site"):
+            counties.append(entry["county_site"])
         else:
             landings.append(entry)
-    return sites, docs, landings, unknown
+    return sites, docs, counties, landings, unknown
 
 
 def _document_sites() -> dict:
@@ -615,7 +627,8 @@ LLM: claude-opus-5.5
 def check_document_site(site: str, fetcher, today: date = None, save_dir: str = None) -> dict:
     import document_reader
     today = today or date.today()
-    config = _document_sites()[site]
+    from document_site_configs import get_document_site_config
+    config = get_document_site_config(site)  # also resolves county sub-sites ("oh_franklin")
     docs = config.get("documents") or [config]
     result = {"site": site, "state": config.get("state", ""), "kind": "document", "status": "EMPTY",
               "stale": False, "records": 0, "urls_checked": 0, "urls_total": len(docs), "problems": [],
@@ -742,6 +755,73 @@ def check_outlet(key: str, fetcher, max_age_days: int = 30) -> dict:
 
 
 """
+Description: Checks a county state (TX, OH): every configured source (the
+    statewide list and each configured county) with check_site() /
+    check_document_site(), rolled up into one result with county coverage.
+    With max_counties, only the first N configured counties are checked
+    (the statewide source always is).
+Param[in] state_key:  "tx" / "oh"
+Param[in] fetcher:    A Fetcher (or fake)
+Param[in] today, max_urls, browser_fallback, headless, save_dir:  As check_site()
+Param[in] max_counties:  Limit on counties checked (None = all configured)
+Param[out] result:    {"site": state_key, "state", "kind": "county", "status",
+    "stale", "records", "counties": [{"key", "county", "status", "records",
+    "stale"}], "coverage": county_site_configs.coverage(), "problems", "pages"}
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def check_county_state(state_key: str, fetcher, today: date = None, max_urls: int = None,
+                       browser_fallback: bool = False, headless: bool = True, save_dir: str = None,
+                       max_counties: int = None) -> dict:
+    meta = county_site_configs.COUNTY_STATES[state_key]
+    cov = county_site_configs.coverage(state_key)
+    sources = county_site_configs.configured_sources(state_key)
+    statewide = [s for s in sources if s["county"] is None]
+    county_sources = [s for s in sources if s["county"]][: max_counties or None]
+    results, rows = [], []
+    for source in statewide + county_sources:
+        try:
+            if source["kind"] == "html":
+                r = check_site(source["key"], fetcher, today=today, max_urls=max_urls,
+                               browser_fallback=browser_fallback, headless=headless, save_dir=save_dir)
+            else:
+                r = check_document_site(source["key"], fetcher, today=today, save_dir=save_dir)
+        except Exception as e:
+            r = {"status": "HTTP_ERROR", "records": 0, "stale": False, "pages": [],
+                 "problems": [f"check crashed: {e!r}"]}
+        results.append((source, r))
+        rows.append({"key": source["key"], "county": source["county"] or "(statewide)", "status": r["status"],
+                     "records": r["records"], "stale": r.get("stale", False)})
+
+    problems = [f"{cov['configured']} of {cov['counties']} counties configured"
+                + (", plus the statewide list" if cov["statewide"] else "")
+                + f". Add counties in PoliticalPoller/county_data/{meta['csv']} "
+                  f"(./PoliticalPoller/cli.py counties {state_key} --discover helps find their lists)."]
+    for source, r in results:
+        if r["status"] != "OK":
+            label = source["county"] or "statewide list"
+            problems += [f"{label} ({source['key']}): {p}" for p in r["problems"][:3]] or \
+                        [f"{label} ({source['key']}): {r['status']}"]
+    statuses = [r["status"] for _, r in results]
+    if not results:
+        status = "NOT_CONFIGURED"
+    elif all(st == "OK" for st in statuses):
+        status = "OK"
+    elif "OK" in statuses:
+        status = "PARTIAL"
+    else:
+        status = next((st for st in STATUS_ORDER[2:] if st in statuses), "EMPTY")
+    ok_results = [r for _, r in results if r["status"] == "OK"]
+    return {
+        "site": state_key, "state": meta["state"], "kind": "county", "status": status,
+        "stale": bool(ok_results) and all(r.get("stale") for r in ok_results),
+        "records": sum(r["records"] for _, r in results), "urls_checked": len(results),
+        "urls_total": len(sources), "counties": rows, "coverage": cov, "problems": problems,
+        "pages": [p for _, r in results for p in r.get("pages", [])],
+    }
+
+
+"""
 Description: Writes report.json and report.md for a finished check.
 Param[in] results:  List of check_* results
 Param[in] out_dir:  Folder to write into
@@ -775,6 +855,12 @@ def write_report(results: list, out_dir: str, started: datetime):
             if page["status"] != "OK":
                 lines.append(f"  - `{page['status']}` {page['url']}"
                              + (f" (saved: `{page['saved_html']}`)" if page.get("saved_html") else ""))
+        if r.get("kind") == "county":
+            lines.append("")
+            lines.append("  | County | Source | Status | Records |")
+            lines.append("  |---|---|---|---|")
+            for row in r["counties"]:
+                lines.append(f"  | {row['county']} | {row['key']} | {row['status']} | {row['records']} |")
         for feed in r.get("feeds", []):
             lines.append(f"  - feed {feed['url']}: {feed['entries']} recent entries")
         for link in r.get("links", [])[:10]:
@@ -789,8 +875,9 @@ def write_report(results: list, out_dir: str, started: datetime):
 def _print_row(r: dict) -> None:
     flag = " (past election)" if r.get("stale") else ""
     urls = f"{r.get('urls_checked', '-')}/{r.get('urls_total', '-')}" if r["kind"] != "landing" else "-"
+    unit = "sources" if r["kind"] == "county" else "urls"
     print(f"  {r['state'][:16]:<16} {str(r.get('site') or r.get('abbr')):<6} {r['status']:<14} "
-          f"{r['records']:>6} rec  {urls:>6} urls{flag}", flush=True)
+          f"{r['records']:>6} rec  {urls:>6} {unit}{flag}", flush=True)
 
 
 """
@@ -809,6 +896,8 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
     ap.add_argument("--headed", action="store_true", help="show the browser window (CAPTCHAs)")
     ap.add_argument("--skip-browser-sites", action="store_true",
                     help="skip requires_browser sites (e.g. mn) entirely")
+    ap.add_argument("--max-counties", type=int, default=None,
+                    help="county states (TX, OH): check only the first N configured counties")
     ap.add_argument("--configured-only", action="store_true",
                     help="don't fetch landing pages of states with no scraper")
     ap.add_argument("--delay", type=float, default=2.0, help="seconds between requests to one host")
@@ -820,12 +909,13 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
     ap.add_argument("--news-only", action="store_true", help="check only the news outlets")
     args = ap.parse_args(argv)
 
-    sites, docs, landings, unknown = select_targets(args.states, include_unconfigured=not args.configured_only)
+    sites, docs, county_states, landings, unknown = select_targets(
+        args.states, include_unconfigured=not args.configured_only)
     if unknown:
         print(f"Unknown state/site: {unknown}. Known sites: {sorted(ELECTION_SITE_CONFIGS)}", file=sys.stderr)
         return 2
     if args.skip_browser_sites:
-        sites = [s for s in sites if not ELECTION_SITE_CONFIGS[s].get("requires_browser")]
+        sites = [s for s in sites if not get_election_site_config(s).get("requires_browser")]
 
     started = datetime.now(timezone.utc)
     out_dir = os.path.join(args.out, started.strftime("%Y%m%dT%H%M%SZ"))
@@ -839,17 +929,17 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
         postal = [state_registry.find_state(n)["abbr"] for n in args.states if state_registry.find_state(n)]
         outlets = news_outlets.outlets_for_states(postal or None)
     if args.news_only:
-        sites, docs, landings = [], [], []
+        sites, docs, county_states, landings = [], [], [], []
 
-    print(f"Checking {len(sites)} HTML site(s), {len(docs)} document site(s), "
-          f"{len(landings)} unconfigured state(s), {len(outlets)} news outlet(s)...", flush=True)
+    print(f"Checking {len(sites)} HTML site(s), {len(docs)} document site(s), {len(county_states)} county "
+          f"state(s), {len(landings)} unconfigured state(s), {len(outlets)} news outlet(s)...", flush=True)
     results = []
     for site in sites:
         try:
             r = check_site(site, fetcher, today=today, max_urls=args.max_urls,
                            browser_fallback=args.browser_fallback, headless=not args.headed, save_dir=save_dir)
         except Exception as e:  # one broken site must not end the walk
-            r = {"site": site, "state": ELECTION_SITE_CONFIGS[site].get("state", site), "kind": "html",
+            r = {"site": site, "state": get_election_site_config(site).get("state", site), "kind": "html",
                  "status": "HTTP_ERROR", "stale": False, "records": 0, "problems": [f"check crashed: {e!r}"],
                  "pages": []}
         results.append(r)
@@ -858,11 +948,20 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
         try:
             r = check_document_site(site, fetcher, today=today, save_dir=save_dir)
         except Exception as e:
-            r = {"site": site, "state": _document_sites()[site].get("state", site), "kind": "document",
+            r = {"site": site, "state": site, "kind": "document",
                  "status": "HTTP_ERROR", "stale": False, "records": 0, "problems": [f"check crashed: {e!r}"],
                  "pages": []}
         results.append(r)
         _print_row(r)
+    for state_key in county_states:
+        r = check_county_state(state_key, fetcher, today=today, max_urls=args.max_urls,
+                               browser_fallback=args.browser_fallback, headless=not args.headed,
+                               save_dir=save_dir, max_counties=args.max_counties)
+        results.append(r)
+        _print_row(r)
+        for row in r["counties"]:
+            print(f"      {row['county'][:22]:<22} {row['key']:<20} {row['status']:<12} {row['records']:>6} rec"
+                  + (" (past election)" if row["stale"] else ""), flush=True)
     for entry in landings:
         r = check_landing(entry, fetcher, save_dir=save_dir)
         results.append(r)

@@ -14,7 +14,7 @@
 <h2>Filings</h2>
 {% for o in offices %}
 <section class="filing">
-  <h3>{{ o.office }}{% if o.office_level %} <span class="tag">{{ o.office_level }}</span>{% endif %}{% if o.write_in %} <span class="tag">write-in</span>{% endif %}</h3>
+  <h3>{{ o.office }}{% if o.office_level %} <span class="tag">{{ o.office_level }}</span>{% endif %}{% if o.write_in %} <span class="tag">write-in</span>{% endif %}{% if o.county %} <span class="tag">{{ o.county }}</span>{% endif %}</h3>
   <dl>
     <dt>Party</dt><dd>{{ o.party or '–' }}</dd>
     <dt>Election cycle</dt><dd>{{ o.cycle or '–' }}</dd>

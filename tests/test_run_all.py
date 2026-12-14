@@ -109,3 +109,14 @@ class TestNewsWindow:
         assert run_all.news_window_days({}, now) == 30
         assert run_all.news_window_days({"news_finished": (now - timedelta(days=1)).isoformat()}, now) == 3
         assert run_all.news_window_days({"news_finished": (now - timedelta(days=90)).isoformat()}, now) == 30
+
+
+class TestCountyStatesInTheRun:
+    def test_texas_runs_as_one_site_with_county_coverage(self, fakes, tmp_path):
+        import county_runner
+        status, report = run_all.run(args(tmp_path, "--states", "TX", "--no-news"))
+        (row,) = report["candidates"]
+        assert row["site"] == "tx" and row["counties"]["total"] == 254
+        assert row["counties"]["configured"] >= 5
+        md = next(p for p in (tmp_path / "runs").iterdir() if p.is_dir()).joinpath("report.md").read_text()
+        assert "configured of 254 counties" in md

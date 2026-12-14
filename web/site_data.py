@@ -165,6 +165,7 @@ class SiteData:
                     "status": entry.get("status") or "",
                     "write_in": _is_write_in(entry.get("write_in")),
                     "office_level": entry.get("office_level") or "",
+                    "county": entry.get("county") or "",
                     "mentions": len(self.mentions(site, record["candidate_id"])),
                 })
         groups = sorted(grouped.values(), key=lambda g: _text_key(g["office"]))
@@ -186,6 +187,7 @@ class SiteData:
                 "file_date": entry.get("file_date") or "",
                 "status": entry.get("status") or "",
                 "write_in": _is_write_in(entry.get("write_in")),
+                "county": entry.get("county") or "",
                 "website": safe_url(entry.get("website")),
                 "source_url": safe_url(entry.get("source_url")),
                 "first_seen": entry.get("first_seen") or "",
@@ -238,6 +240,33 @@ class SiteData:
                          "ambiguous": bool(m.get("ambiguous"))})
         rows.sort(key=lambda r: r["published_date"], reverse=True)
         return rows
+
+    # ------------------------------------------------------------- counties
+    def county_coverage(self, site: str):
+        """For county states (TX, OH): {"configured", "total", "ok", "failing":
+        [county names]} from county_site_configs and county_status_<site>.json;
+        None for every other site."""
+        if not _SITE_KEY.match(site or ""):
+            return None
+        try:
+            import county_site_configs as csc
+        except ImportError:
+            import sys
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                            "PoliticalPoller"))
+            try:
+                import county_site_configs as csc
+            except ImportError:
+                return None
+        if site not in csc.COUNTY_STATES:
+            return None
+        cov = csc.coverage(site)
+        status = _read_json(os.path.join(self.store_dir, f"county_status_{site}.json"))
+        status = status if isinstance(status, dict) else {}
+        return {"configured": cov["configured"], "total": cov["counties"],
+                "ok": sum(1 for v in status.values() if isinstance(v, dict) and v.get("ok")),
+                "failing": sorted((v.get("county") or k) for k, v in status.items()
+                                  if isinstance(v, dict) and not v.get("ok"))}
 
     # --------------------------------------------------------------- review
     def review_flags(self) -> list:

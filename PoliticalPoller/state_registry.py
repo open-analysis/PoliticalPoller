@@ -18,6 +18,8 @@ Description: One entry per state (plus DC) saying where its official
                     when a scraper exists, else None
       document_site The key in document_site_configs.DOCUMENT_SITE_CONFIGS
                     when a PDF/XLSX reader exists, else None
+      county_site   The key in county_site_configs.COUNTY_STATES for states
+                    scraped county by county (TX, OH), else None
 LLM: claude-opus-5.5
 """
 
@@ -57,7 +59,7 @@ STATES = {
     "NY": {"name": "New York", "source_type": "document", "landing_url": "https://elections.ny.gov/election-information"},
     "NC": {"name": "North Carolina", "source_type": "document", "landing_url": "https://www.ncsbe.gov/candidates", "document_site": "nc"},
     "ND": {"name": "North Dakota", "source_type": "html", "landing_url": "https://vip.sos.nd.gov/", "election_site": "nd"},
-    "OH": {"name": "Ohio", "source_type": "county", "landing_url": "https://www.ohiosos.gov/elections/"},
+    "OH": {"name": "Ohio", "source_type": "county", "landing_url": "https://www.ohiosos.gov/elections/", "county_site": "oh"},
     "OK": {"name": "Oklahoma", "source_type": "html", "landing_url": "https://filings.okelections.gov/", "election_site": "ok"},
     "OR": {"name": "Oregon", "source_type": "html", "landing_url": "https://secure.sos.state.or.us/orestar/CFSearchPage.do"},
     "PA": {"name": "Pennsylvania", "source_type": "html", "landing_url": "https://www.pa.gov/agencies/dos/programs/voting-and-elections/running-for-office"},
@@ -65,7 +67,7 @@ STATES = {
     "SC": {"name": "South Carolina", "source_type": "html", "landing_url": "https://scvotes.gov/candidates/"},
     "SD": {"name": "South Dakota", "source_type": "html", "landing_url": "https://vip.sdsos.gov/", "election_site": "sd"},
     "TN": {"name": "Tennessee", "source_type": "document", "landing_url": "https://sos.tn.gov/elections"},
-    "TX": {"name": "Texas", "source_type": "county", "landing_url": "https://www.sos.texas.gov/elections/candidates/index.shtml"},
+    "TX": {"name": "Texas", "source_type": "county", "landing_url": "https://www.sos.texas.gov/elections/candidates/index.shtml", "county_site": "tx"},
     "UT": {"name": "Utah", "source_type": "html", "landing_url": "https://vote.utah.gov/"},
     "VT": {"name": "Vermont", "source_type": "html", "landing_url": "https://sos.vermont.gov/elections/election-info-resources/candidates"},
     "VA": {"name": "Virginia", "source_type": "html", "landing_url": "https://www.elections.virginia.gov/casting-a-ballot/candidate-list/", "election_site": "va"},
@@ -78,6 +80,7 @@ STATES = {
 for _abbr, _entry in STATES.items():
     _entry.setdefault("election_site", None)
     _entry.setdefault("document_site", None)
+    _entry.setdefault("county_site", None)
     _entry["abbr"] = _abbr
 
 
@@ -96,17 +99,26 @@ def find_state(value: str):
     if key.upper() in STATES:
         return STATES[key.upper()]
     for entry in STATES.values():
-        if entry["name"].lower() == key.lower() or entry.get("election_site") == key.lower():
+        if entry["name"].lower() == key.lower() or key.lower() in (
+                entry.get("election_site"), entry.get("document_site"), entry.get("county_site")):
             return entry
     return None
 
 
 """
-Description: The states that have a working scraper of some kind
-    (an HTML election-site config or a document reader).
+Description: The states that have a scraper of some kind (an HTML
+    election-site config, a document reader, or county-by-county sources).
+    A county state counts as soon as it is set up, even before its first
+    county is configured; the state check reports its county coverage.
 Param[out] entries:  List of state dicts, in postal-code order
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
 def available_states() -> list:
-    return [s for _, s in sorted(STATES.items()) if s.get("election_site") or s.get("document_site")]
+    return [s for _, s in sorted(STATES.items())
+            if s.get("election_site") or s.get("document_site") or s.get("county_site")]
+
+
+def scraper_key(entry: dict):
+    """The site key a state's scraper runs under, or None."""
+    return entry.get("election_site") or entry.get("document_site") or entry.get("county_site")

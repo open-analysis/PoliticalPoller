@@ -18,6 +18,8 @@ Description: One argparse command line for every PoliticalPoller task
       news          crawl one news site/outlet
       outlets       list the configured news outlets
       states        list every state and how it is covered
+      counties      county states (TX, OH): coverage, per-county status,
+                    discovery of county election websites
       find          look a candidate up (store first, then live)
       read-page     legacy one-page fetch and parse
       probe         check one site config against one page
@@ -100,8 +102,9 @@ def cmd_outlets(args) -> int:
 def cmd_states(args) -> int:
     import state_registry
     for abbr, s in sorted(state_registry.STATES.items()):
-        scraper = s.get("election_site") or s.get("document_site") or "-"
-        kind = "html" if s.get("election_site") else ("document" if s.get("document_site") else "none")
+        scraper = state_registry.scraper_key(s) or "-"
+        kind = ("html" if s.get("election_site") else "document" if s.get("document_site")
+                else "county" if s.get("county_site") else "none")
         print(f"{abbr}  {s['name']:<22} source={s['source_type']:<9} scraper={kind:<9} site={scraper}")
     print(f"\n{len(state_registry.available_states())} of {len(state_registry.STATES)} available")
     return 0
@@ -117,6 +120,41 @@ def cmd_find(args) -> int:
 def cmd_read_page(args) -> int:
     from site_reader import read_page
     read_page(args.url, method=args.method, headless=args.headless)
+    return 0
+
+
+def cmd_counties(args) -> int:
+    import county_runner
+    import county_site_configs as csc
+    if args.state not in csc.COUNTY_STATES:
+        print(f"Not a county state: {args.state!r}. County states: {sorted(csc.COUNTY_STATES)}", file=sys.stderr)
+        return 2
+    if args.discover:
+        import county_discovery
+        from state_check import Fetcher
+        results = county_discovery.discover(args.state, Fetcher(delay=args.delay).fetch, limit=args.limit,
+                                            only_unconfigured=not args.all)
+        path = county_discovery.write_suggestions(args.state, results, os.path.join(args.store_dir, "county_discovery"))
+        found = sum(1 for r in results if r["website"])
+        docs = sum(1 for r in results if r["suggestion"] == "document")
+        print(f"{len(results)} county(ies): website found for {found}, candidate documents linked on {docs}.")
+        print(f"Suggestions: {path}")
+        if args.apply or args.apply_kind:
+            changed = county_discovery.apply_results(args.state, results, set_kind=args.apply_kind)
+            print(f"Updated {len(changed)} row(s) in county_data/{csc.COUNTY_STATES[args.state]['csv']}"
+                  + (f": {', '.join(changed[:20])}" if changed else ""))
+        return 0
+    cov = csc.coverage(args.state)
+    status = county_runner.load_status(args.state, args.store_dir)
+    print(f"{csc.COUNTY_STATES[args.state]['state']}: {cov['configured']} of {cov['counties']} counties configured"
+          + (" + statewide list" if cov["statewide"] else "") + f"  {cov['by_verification']}")
+    for source in csc.sources(args.state):
+        if not source["kind"] and not args.all:
+            continue
+        st = status.get(source["key"]) or {}
+        last = "never run" if not st else (f"ok, {st.get('records')} rec" if st.get("ok") else f"FAIL {st.get('error')}")
+        print(f"  {source['key']:<24} {(source['county'] or '(statewide)'):<22} {source['kind'] or '-':<9} "
+              f"{(source['config'] or {}).get('verification', ''):<16} {last}")
     return 0
 
 
@@ -172,6 +210,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("states", help="list every state and how it is covered")
     p.set_defaults(func=cmd_states)
+
+    p = sub.add_parser("counties", help="county states (TX, OH): coverage, status, discovery")
+    p.add_argument("state", help="tx or oh")
+    p.add_argument("--all", action="store_true", help="list every county (default: configured only); "
+                                                      "with --discover, also re-check configured ones")
+    p.add_argument("--discover", action="store_true",
+                   help="find county election websites and their candidate-list links")
+    p.add_argument("--apply", action="store_true", help="with --discover: save found websites as landing_url")
+    p.add_argument("--apply-kind", action="store_true",
+                   help="with --discover: also configure counties whose site links a candidate document")
+    p.add_argument("--limit", type=int, help="with --discover: fetch at most N county websites")
+    p.add_argument("--delay", type=float, default=2.0)
+    p.add_argument("--store-dir", default="data")
+    p.set_defaults(func=cmd_counties)
 
     p = sub.add_parser("find", help="look up a candidate by name")
     p.add_argument("-n", "--name", required=True)

@@ -131,7 +131,7 @@ def plan_targets(states=None, outlets=None, include_national=True, skip_browser_
         entries = state_registry.available_states()
     sites = []
     for entry in entries:
-        site = entry.get("election_site") or entry.get("document_site")
+        site = state_registry.scraper_key(entry)
         if not site:
             continue
         if skip_browser_sites and ELECTION_SITE_CONFIGS.get(site, {}).get("requires_browser"):
@@ -167,6 +167,17 @@ def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {str(e).strip().splitlines()[-1] if str(e).strip() else ''}"[:400]
         row["traceback"] = traceback.format_exc()[-2000:]
+    import county_site_configs
+    if site in county_site_configs.COUNTY_STATES:
+        import county_runner
+        status = county_runner.load_status(site, store_dir)
+        cov = county_site_configs.coverage(site)
+        failing = sorted(k for k, v in status.items() if not v.get("ok"))
+        row["counties"] = {"configured": cov["configured"], "total": cov["counties"],
+                           "ok": sum(1 for v in status.values() if v.get("ok")), "failing": failing}
+        # Some counties failing is normal on a big state; only all of them failing fails the state.
+        if row["ok"] is False and row.get("error", "").startswith("0 records") and cov["configured"] == 0:
+            row["error"] = f"no county sources configured yet (0 of {cov['counties']} counties)"
     row["seconds"] = round(time.time() - started, 1)
     return row
 
@@ -273,6 +284,12 @@ def write_report(report: dict, run_dir: str) -> str:
             status = "ok" if r["ok"] else f"FAIL: {r['error']}"
             lines.append(f"| {r['site']} | {status} | {len(r['new_candidates'])} | {len(r['new_offices'])} | "
                          f"{r['updated']} | {r['records']} | {r.get('seconds')}s |")
+        lines.append("")
+        for r in sorted(cands, key=lambda r: r["site"]):
+            if r.get("counties"):
+                c = r["counties"]
+                lines.append(f"- {r['site']}: {c['ok']} county source(s) ok, {c['configured']} configured of "
+                             f"{c['total']} counties" + (f"; failing: {', '.join(c['failing'][:20])}" if c["failing"] else ""))
         lines.append("")
         for r in sorted(cands, key=lambda r: r["site"]):
             if r["new_candidates"] or r["new_offices"] or r["review"]:
