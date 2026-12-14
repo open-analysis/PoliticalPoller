@@ -512,6 +512,21 @@ class TestBrowserDownloads:
             def inner_text(self, selector):
                 return BeautifulSoup(self.html, "html.parser").get_text()
 
+            def evaluate(self, js):
+                # Only the textarea read is used.
+                return "\n".join(t.get_text() for t in BeautifulSoup(self.html, "html.parser").find_all("textarea"))
+
+            def query_selector_all(self, css):
+                page_ = self
+                handles = []
+                for tag in BeautifulSoup(self.html, "html.parser").select(css):
+                    handles.append(type("H", (), {
+                        "inner_text": lambda self_, t=tag: t.get_text(),
+                        "get_attribute": lambda self_, name, t=tag: t.get(name),
+                        "click": lambda self_, t=tag: test.on_button(page_, t),
+                    })())
+                return handles
+
             def click(self, selector):
                 on_click(self, selector)
 
@@ -603,6 +618,67 @@ class TestBrowserDownloads:
         with pytest.raises(utils.BrowserFetchError, match=r"delivered no file within 2s .*download=false") as info:
             run()
         assert "Nothing" in info.value.html
+
+    VIEWER = "https://candidates.sos.mn.gov/CandidateFilingTextView.aspx?download=false"
+
+    def test_minnesotas_text_view_page_with_a_textarea(self, monkeypatch, tmp_path):
+        # Seen Dec 2026: the click lands on CandidateFilingTextView.aspx?download=false.
+        def click(page, selector):
+            page.url = self.VIEWER
+            page.html = f"<html><form><textarea id='txt'>{self.DATA}</textarea></form></html>"
+        _, run, _ = self.make(monkeypatch, tmp_path, click,
+                              lambda url, **kw: self.Resp(url, b"<html>viewer</html>", ctype="text/html"))
+        files = run()
+        assert files["state"]["via"] == "page text" and b"Ada Example" in files["state"]["content"]
+
+    def test_a_captcha_during_the_click_then_the_viewer(self, monkeypatch, tmp_path):
+        steps = {"n": 0}
+        asked = []
+
+        def click(page, selector):
+            page.url, page.html = "https://candidates.sos.mn.gov/validate", "<html>Please solve the CAPTCHA</html>"
+            steps["n"] = 0
+
+        original_sleep = utils.time.sleep
+
+        def request_get(url, **kw):
+            asked.append(url)
+            return self.Resp(url, self.DATA.encode())
+        context, run, _ = self.make(monkeypatch, tmp_path, click, request_get)
+        page = context.pages[0]
+
+        def solve_after_a_while(_):
+            steps["n"] += 1
+            if steps["n"] == 400 and "validate" in page.url:   # 200 s of "solving": longer than the 2 s file wait
+                page.url, page.html = self.VIEWER, "<html><p>Your file</p></html>"
+        monkeypatch.setattr(utils.time, "sleep", solve_after_a_while)
+        files = utils.fetch_downloads_persistent_browser(MN, [{"name": "state", "click": "#state"}],
+                                                         headless=False, ready_selector="#state",
+                                                         settle_seconds=1, download_timeout=2)
+        assert files["state"]["via"] == "download=true"
+        assert asked == ["https://candidates.sos.mn.gov/CandidateFilingTextView.aspx?download=true"]
+
+    def test_the_viewer_pages_download_button_is_clicked(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            page.url = self.VIEWER
+            page.html = "<html><p>Preview</p><input type='submit' id='btnDownload' value='Download'/></html>"
+
+        def button(page, tag):
+            path = tmp_path / "f.txt"
+            path.write_text(self.DATA)
+            page.emit("download", type("D", (), {"path": lambda self_: str(path), "suggested_filename": "f.txt"})())
+        self.on_button = button
+        _, run, _ = self.make(monkeypatch, tmp_path, click,
+                              lambda url, **kw: self.Resp(url, b"<html>viewer</html>", ctype="text/html"))
+        assert run()["state"]["via"] == "download"
+
+    def test_download_true_page_with_a_textarea(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            page.url, page.html = self.VIEWER, "<html><p>Loading</p></html>"
+        html = f"<html><textarea>{self.DATA}</textarea></html>".encode()
+        _, run, _ = self.make(monkeypatch, tmp_path, click,
+                              lambda url, **kw: self.Resp(url, html, ctype="text/html"))
+        assert run()["state"]["via"] == "download=true page text"
 
     def test_delimited_detection(self):
         assert utils._looks_like_delimited(self.DATA)

@@ -687,7 +687,9 @@ def fetch_downloads_persistent_browser(
                 if not page.query_selector(item["click"]):
                     _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds,
                                 manual_wait_seconds)
-                files[item["name"]] = _capture_file(page, context, item["click"], download_timeout, start_url)
+                files[item["name"]] = _capture_file(page, context, item["click"], download_timeout, start_url,
+                                                    headless=headless, block_markers=block_markers,
+                                                    manual_wait_seconds=manual_wait_seconds)
             return files
         except BrowserFetchError:
             raise
@@ -729,7 +731,8 @@ Param[out] file:          {"content": bytes, "filename": str, "via": how}
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
-def _capture_file(page, context, selector: str, timeout: int, form_url: str) -> dict:
+def _capture_file(page, context, selector: str, timeout: int, form_url: str, headless: bool = True,
+                  block_markers=None, manual_wait_seconds: int = 600) -> dict:
     downloads, responses = [], []
 
     def on_download(download):
@@ -759,8 +762,9 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str) -> 
     context.on("page", on_page)
     try:
         page.click(selector)
-        waited = 0.0
-        tried_download_true = False
+        waited, blocked_for = 0.0, 0.0
+        tried_urls, clicked_on = set(), set()
+        announced = None
         while waited <= timeout:
             if downloads:
                 d = downloads[0]
@@ -774,25 +778,62 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str) -> 
                 if body:
                     name = urlparse(response.url).path.rsplit("/", 1)[-1] or "file"
                     return {"content": body, "filename": name, "via": "response"}
+            blocked = False
             for shown in [page] + new_pages:
                 if shown.url in (form_url, "about:blank"):
                     continue
+                html = _safe_content(shown)
+                if html and _looks_blocked(html, block_markers):
+                    blocked = True   # a CAPTCHA on the way to the file
+                    continue
+                if shown.url != announced:
+                    announced = shown.url
+                    print(f"  waiting for the file on {shown.url}", flush=True)
                 text = _page_text(shown)
                 if _looks_like_delimited(text):
                     return {"content": text.encode("utf-8"), "filename": urlparse(shown.url).path.rsplit("/", 1)[-1],
                             "via": "page text"}
-                if "download=false" in shown.url.lower() and not tried_download_true:
-                    tried_download_true = True
+                # A viewer page ("...TextView.aspx?download=false"): ask for the download itself.
+                if "download=false" in shown.url.lower() and shown.url not in tried_urls:
+                    tried_urls.add(shown.url)
                     alt = re.sub(r"(?i)download=false", "download=true", shown.url)
-                    resp = context.request.get(alt, timeout=60000)
-                    body = resp.body() if resp.ok else b""
-                    ctype = {k.lower(): v for k, v in resp.headers.items()}.get("content-type", "").lower()
-                    if body and (not ctype.startswith("text/html") or _looks_like_delimited(
-                            body.decode("utf-8", "replace"))):
-                        return {"content": body, "filename": urlparse(alt).path.rsplit("/", 1)[-1],
-                                "via": "download=true"}
+                    try:
+                        resp = context.request.get(alt, timeout=60000)
+                        body = resp.body() if resp.ok else b""
+                        headers = {k.lower(): v for k, v in resp.headers.items()}
+                        ctype = headers.get("content-type", "").lower()
+                        text_body = body.decode("utf-8", "replace") if body else ""
+                        is_html = ctype.startswith("text/html") or text_body.lstrip()[:15].lower().startswith(
+                            ("<!doctype", "<html"))
+                        if body and not is_html and not _looks_blocked(text_body[:20000], block_markers):
+                            return {"content": body, "filename": urlparse(alt).path.rsplit("/", 1)[-1],
+                                    "via": "download=true"}
+                        if body and is_html and not _looks_blocked(text_body[:20000], block_markers):
+                            # The download=true page may itself show the data in a text box.
+                            data = _html_text_data(text_body)
+                            if _looks_like_delimited(data):
+                                return {"content": data.encode("utf-8"), "filename": "download.txt",
+                                        "via": "download=true page text"}
+                    except Exception as e:
+                        print(f"  download=true request failed: {e}", flush=True)
+                # A viewer page with its own Download button/link: click it once.
+                if shown.url not in clicked_on:
+                    clicked_on.add(shown.url)
+                    button = _find_download_control(shown)
+                    if button is not None:
+                        print(f"  clicking the page's download control on {shown.url}", flush=True)
+                        try:
+                            button.click()
+                        except Exception:
+                            pass
+            if blocked and not headless:
+                # Time spent solving a CAPTCHA doesn't count against the file wait.
+                blocked_for += 0.5
+                if blocked_for > manual_wait_seconds:
+                    break
+            else:
+                waited += 0.5
             time.sleep(0.5)
-            waited += 0.5
         last = new_pages[-1] if new_pages else page
         raise BrowserFetchError(
             f"Clicking {selector!r} delivered no file within {timeout}s (the browser ended on {last.url}"
@@ -812,9 +853,43 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str) -> 
                 pass
 
 
+def _find_download_control(page):
+    """A link or button on a viewer page whose text/value says Download."""
+    for css in ("a", "button", "input[type=submit]", "input[type=button]"):
+        try:
+            for handle in page.query_selector_all(css):
+                label = " ".join([(handle.inner_text() if css in ("a", "button") else "") or "",
+                                  handle.get_attribute("value") or "", handle.get_attribute("id") or ""])
+                if re.search(r"download", label, re.I):
+                    return handle
+        except Exception:
+            continue
+    return None
+
+
+def _html_text_data(html: str) -> str:
+    """Delimited data held in an HTML page: the contents of a <textarea> or
+    <pre>, else the visible text."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(["textarea", "pre"]):
+        text = tag.get_text()
+        if _looks_like_delimited(text):
+            return text
+    return soup.get_text("\n")
+
+
 def _page_text(page) -> str:
-    """The visible text of a page: a plain-text file shown in a tab is wrapped
-    in <pre> by Chromium, so this is the file's text."""
+    """The data text a page shows: the value of a <textarea> (a "text view"
+    page usually puts the file in one, and textarea contents are NOT part of
+    the page's visible text), a <pre> (how Chromium shows a plain-text file),
+    or else the whole visible text."""
+    try:
+        values = page.evaluate(
+            "() => Array.from(document.querySelectorAll('textarea')).map(t => t.value).join('\\n')")
+        if values and values.strip():
+            return values
+    except Exception:
+        pass
     try:
         pre = page.query_selector("pre")
         if pre is not None:
