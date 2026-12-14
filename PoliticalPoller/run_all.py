@@ -146,8 +146,10 @@ def plan_targets(states=None, outlets=None, include_national=True, skip_browser_
     return sites, outlet_keys, postal, unknown
 
 
-def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict:
-    """One state's sync, as a report row. Never raises."""
+def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int, headless: bool = True) -> dict:
+    """One state's sync, as a report row. Never raises. headless=False
+    (run_all.sh --headed) lets a browser site open a window and wait for a
+    human (CAPTCHA, or Minnesota's manual download steps)."""
     from spider_runner import sync_election_candidates
     started = time.time()
     row = {"site": site, "ok": False, "new_candidates": [], "new_offices": [], "updated": 0,
@@ -159,7 +161,7 @@ def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict
         return row
     try:
         summary = sync_election_candidates(site, project_dir=project_dir, store_dir=store_dir,
-                                           headless=True, timeout=timeout, verbose=False)
+                                           headless=headless, timeout=timeout, verbose=False)
         row.update(ok=True, new_candidates=summary["new_candidates"], new_offices=summary["new_offices"],
                    updated=len(summary["updated_offices"]), unchanged=summary["unchanged"],
                    review=[f"[{f['kind']}] {f['detail']}" for f in summary.get("review", [])],
@@ -172,6 +174,7 @@ def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {str(e).strip().splitlines()[-1] if str(e).strip() else ''}"[:400]
         row["traceback"] = traceback.format_exc()[-2000:]
+    _add_download_outcome(row, site, store_dir, started)
     import county_site_configs
     if site in county_site_configs.COUNTY_STATES:
         import county_runner
@@ -185,6 +188,34 @@ def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict
             row["error"] = f"no county sources configured yet (0 of {cov['counties']} counties)"
     row["seconds"] = round(time.time() - started, 1)
     return row
+
+
+def _add_download_outcome(row: dict, site: str, store_dir: str, started: float) -> None:
+    """For download-only sites (Minnesota): note on the report row how this
+    run got the files -- live, or hand-saved files used as a fallback (with
+    their date) -- and, when it got none, the manual steps for the report."""
+    config = state_registry.site_config(site) or {}
+    if not config.get("browser_downloads"):
+        return
+    from spider_runner import load_download_status
+    status = load_download_status(site, store_dir)
+    try:
+        from datetime import datetime
+        fresh = datetime.fromisoformat(status.get("at", "")).timestamp() >= started - 1
+    except ValueError:
+        fresh = False
+    if not fresh:
+        return   # this run didn't reach the download step (an earlier error)
+    row["download"] = status
+    if status.get("via") == "hand-saved files (fallback)":
+        row["download_note"] = (f"live download failed; used hand-saved files from "
+                                f"{status.get('saved_at', '')[:10]}")
+    if not status.get("ok") and status.get("how_to"):
+        try:
+            with open(status["how_to"], encoding="utf-8") as f:
+                row["manual_steps"] = f.read()
+        except OSError:
+            row["manual_steps"] = f"See {status['how_to']}"
 
 
 def _news_one(key: str, project_dir: str, store_dir: str, timeout: int, max_age_days: int) -> dict:
@@ -231,6 +262,10 @@ def _progress(label: str, row: dict) -> None:
     if row.get("skipped"):
         print(f"  [{label}] {name:<24} skip {row['skipped']}", flush=True)
         return
+    if row.get("download_note"):
+        print(f"  [{label}] {name:<24} note {row['download_note']}", flush=True)
+    if row.get("manual_steps"):
+        print(f"  [{label}] {name:<24} manual download needed: the steps are in the run report", flush=True)
     if row.get("ok") and not row.get("error"):
         extra = (f"{len(row['new_candidates'])} new, {len(row['new_offices'])} new offices, {row['records']} rows"
                  if "new_candidates" in row else f"{row['articles']} articles, {row['new_articles']} new")
@@ -290,6 +325,8 @@ def write_report(report: dict, run_dir: str) -> str:
                   "| Site | Status | New | New offices | Updated | Rows | Time |", "|---|---|---|---|---|---|---|"]
         for r in sorted(cands, key=lambda r: r["site"]):
             status = (r["skipped"] if r.get("skipped") else "ok") if r["ok"] else f"FAIL: {r['error']}"
+            if r.get("download_note"):
+                status += f" ({r['download_note']})"
             lines.append(f"| {r['site']} | {status} | {len(r['new_candidates'])} | {len(r['new_offices'])} | "
                          f"{r['updated']} | {r['records']} | {r.get('seconds')}s |")
         lines.append("")
@@ -308,6 +345,13 @@ def write_report(report: dict, run_dir: str) -> str:
                 lines += [f"- new office: {label}" for label in r["new_offices"][:100]]
                 lines += [f"- review: {flag}" for flag in r["review"][:50]]
                 lines.append("")
+    for r in sorted(cands, key=lambda r: r["site"]):
+        if r.get("manual_steps"):
+            lines += [f"## Manual download needed: {r['site']}", "",
+                      f"The automatic download failed and there were no recent hand-saved files. Save the files "
+                      f"by hand as below, then run `python3 PoliticalPoller/cli.py manual-import {r['site']}` (or "
+                      f"re-run with `./run_all.sh --headed --states {r['site'].upper()}` to be walked through it).",
+                      "", "```", r["manual_steps"].strip(), "```", ""]
     news = report.get("news") or []
     if news:
         ok = [r for r in news if r["ok"] and not r["error"]]
@@ -376,8 +420,11 @@ def run(args) -> tuple:
         if not args.no_candidates and sites:
             print(f"Syncing candidates for {len(sites)} site(s)...", flush=True)
             browser_sites = {s for s in sites if ELECTION_SITE_CONFIGS.get(s, {}).get("requires_browser")}
+            if args.manual_max_age_days is not None:
+                os.environ["PP_MANUAL_FALLBACK_DAYS"] = str(args.manual_max_age_days)
             report["candidates"] = _parallel(
-                lambda s: _sync_one(s, project_dir, store_dir, args.site_timeout),
+                lambda s: _sync_one(s, project_dir, store_dir, args.site_timeout,
+                                    headless=not (args.headed and s in browser_sites)),
                 sites, args.workers, "candidates", serial=browser_sites)
             failed |= any(not r["ok"] for r in report["candidates"])
             last_run["candidates_finished"] = datetime.now(timezone.utc).isoformat()
@@ -468,6 +515,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="delete run/state-check folders older than this (0 = keep forever)")
     ap.add_argument("--skip-browser-sites", action="store_true",
                     help="leave out bot-protected states (mn) that may need a manual CAPTCHA")
+    ap.add_argument("--headed", action="store_true",
+                    help="show the browser for bot-protected states (mn) and wait for you: solve a CAPTCHA, or "
+                         "follow the printed manual download steps. Don't use for unattended runs")
+    ap.add_argument("--manual-max-age-days", type=float, default=None,
+                    help="when a download-only state's live download fails, use files saved by hand in "
+                         "data/manual_downloads/<site>/ up to this old (default 7; 0 = never)")
     ap.add_argument("--workers", type=int, default=3, help="sites fetched in parallel")
     ap.add_argument("--news-days", type=int, default=None,
                     help="news window in days (default: since the last run + 2, max 30)")

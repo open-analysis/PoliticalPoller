@@ -92,15 +92,31 @@ Every run writes `data/runs/<UTC time>/report.md` (what is new, what failed and 
 ./run_all.sh --states MN WA "New Mexico"       # some states (codes, names or site keys)
 ./run_all.sh --no-news                         # candidates only
 ./run_all.sh --skip-browser-sites --build-site --check-links   # unattended (cron)
+./run_all.sh --headed                          # watched run: solve Minnesota's CAPTCHA / manual steps when asked
 ```
-Minnesota's CAPTCHA: the run tries it headless with the saved browser profile. When the profile's solve has expired it fails with a message; run `./sync_candidates.sh -s mn --headed` once, or pass `--skip-browser-sites`.
+Minnesota: the run tries it headless with the saved browser profile, downloading its two candidate files (see Bot-protected sites).
+- **If the download fails** (CAPTCHA expired, or stuck on the `download=false` page), the run uses files you saved by hand in `data/manual_downloads/mn/` if they are at most 7 days old (`--manual-max-age-days N` to change, 0 to never), and the report says so: "live download failed; used hand-saved files from <date>".
+- **With no recent hand-saved files**, Minnesota is marked FAIL and `report.md` gets a **Manual download needed: mn** section with the full steps. Follow them, then run `python3 PoliticalPoller/cli.py manual-import mn`.
+- **`--headed`** opens the browser for bot-protected states and waits for you (CAPTCHA, or the printed manual download steps), like `./check_states.sh mn --headed`. Only for runs you are watching; cron runs stay headless and never hang.
+- `--skip-browser-sites` leaves Minnesota out entirely.
 
 ### Scheduling
 For a nightly run during filing season (crontab -e):
 ```
-17 3 * * * cd /path/to/PoliticalPoller && ./run_all.sh --skip-browser-sites --build-site >> data/cron.log 2>&1
+17 3 * * * cd /path/to/PoliticalPoller && ./run_all.sh --build-site >> data/cron.log 2>&1
 ```
-Read `data/runs/<latest>/report.md` for the new candidates.
+Read `data/runs/<latest>/report.md` for the new candidates. Cron runs are always headless and never wait for a person, so a bot-protected state that can't be read is reported, not waited on. Add `--skip-browser-sites` only to leave Minnesota out of the run entirely.
+
+### Suggested routine for Minnesota
+Minnesota's candidate files sit behind a CAPTCHA and sometimes a download page that needs a human (see Bot-protected sites). This routine keeps it current with as little hand work as possible:
+
+1. **Nightly (cron, unattended):** `./run_all.sh --build-site`. Most nights either the saved browser session still works, or recent hand-saved files (7 days or newer) cover Minnesota. The report says which: a plain "ok", or "live download failed; used hand-saved files from <date>".
+2. **When the report shows "Manual download needed: mn":** follow the steps in that section of `report.md` (also in `data/manual_downloads/mn/HOW_TO.txt`) to save the two files by hand into `data/manual_downloads/mn/`. Then either:
+   - run `python3 PoliticalPoller/cli.py manual-import mn` to update Minnesota now (`--dry-run` first to see what was read), or
+   - do nothing more: the next nightly run picks the files up.
+3. **Or, when you're at the computer:** `./run_all.sh --headed`. Minnesota opens a browser window and waits for you to solve the CAPTCHA or follow the printed manual steps; every other state runs as usual.
+
+To check how the last run got Minnesota's files, look at `data/download_status_mn.json`. If hand-saved files keep being used, the saved browser session has probably expired: run `./check_states.sh mn --headed` once to refresh it.
 
 ## Checking Every State
 `./check_states.sh` walks every state and tests its spider against the live site, without touching the saved data:

@@ -76,9 +76,9 @@ class TestRunner:
                     "local": {"content": LOCAL_FILE, "filename": "LocalCandidateFilings.txt"}}
         return fetch
 
-    def test_downloads_are_clicked_parsed_and_stamped(self):
+    def test_downloads_are_clicked_parsed_and_stamped(self, tmp_path):
         seen = {}
-        records = sr.run_browser_downloads("mn", MN, headless=False, fetch_fn=self.fake_fetch(seen))
+        records = sr.run_browser_downloads("mn", MN, headless=False, fetch_fn=self.fake_fetch(seen), store_dir=str(tmp_path))
         assert seen["url"] == "https://candidates.sos.mn.gov/" and seen["headless"] is False
         assert [i["click"] for i in seen["items"]] == ["#ctl00_ContentPlaceHolder1_lbStateMediaFile",
                                                       "#ctl00_ContentPlaceHolder1_lbLocalMediaFile"]
@@ -91,22 +91,22 @@ class TestRunner:
         monkeypatch.setattr(sr, "run_browser_downloads", lambda site, config, headless=True, store_dir=None: [{"x": site}])
         assert sr.run_election_spider("mn", project_dir="PoliticalPoller") == [{"x": "mn"}]
 
-    def test_records_fit_the_scrapy_item(self):
+    def test_records_fit_the_scrapy_item(self, tmp_path):
         from PoliticalPoller.items import ElectionCandidateItem
-        records = sr.run_browser_downloads("mn", MN, fetch_fn=self.fake_fetch({}))
+        records = sr.run_browser_downloads("mn", MN, fetch_fn=self.fake_fetch({}), store_dir=str(tmp_path))
         for record in records:
             ElectionCandidateItem(**record)  # raises on an unknown field
 
     def test_two_john_smiths_in_two_counties_stay_two_people(self, tmp_path):
-        records = sr.run_browser_downloads("mn", MN, fetch_fn=self.fake_fetch({}))
+        records = sr.run_browser_downloads("mn", MN, fetch_fn=self.fake_fetch({}), store_dir=str(tmp_path))
         summary = candidate_store.upsert_candidates("mn", records, store_dir=str(tmp_path))
         assert summary["new_candidates"].count("John Smith") == 2 and summary["collisions"] == []
 
-    def test_an_empty_file_warns(self, capsys):
+    def test_an_empty_file_warns(self, capsys, tmp_path):
         def fetch(url, items, **kw):
             return {"federal_state_county": {"content": b"new;layout", "filename": "x.txt"},
                     "local": {"content": LOCAL_FILE, "filename": "y.txt"}}
-        records = sr.run_browser_downloads("mn", MN, fetch_fn=fetch)
+        records = sr.run_browser_downloads("mn", MN, fetch_fn=fetch, store_dir=str(tmp_path))
         assert len(records) == 2 and "layout may have changed" in capsys.readouterr().err
 
 
@@ -240,3 +240,90 @@ class TestManualProcess:
         path.write_bytes(LOCAL_FILE)                                              # saved again now
         assert utils._read_manual_file(str(path), _time.time() - 5, seen) is None  # first look: size noted
         assert utils._read_manual_file(str(path), _time.time() - 5, seen) == LOCAL_FILE
+
+
+class TestFallbackAndRunAll:
+    """run_all.sh with Minnesota: hand-saved files as a fallback, the steps in the report, --headed."""
+
+    def _save_manual(self, store_dir, age_days=0):
+        import os as _os
+        import time as _time
+        folder = store_dir / "manual_downloads" / "mn"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, body in (("federal_state_county", STATE_FILE), ("local", LOCAL_FILE)):
+            path = folder / f"{name}.txt"
+            path.write_bytes(body)
+            when = _time.time() - age_days * 86400
+            _os.utime(path, (when, when))
+        return folder
+
+    @staticmethod
+    def failing_fetch(url, items, **kw):
+        import utils
+        raise utils.BrowserFetchError("Clicking '#x' delivered no file within 120s")
+
+    def test_recent_hand_saved_files_stand_in(self, tmp_path, capsys):
+        self._save_manual(tmp_path, age_days=2)
+        records = sr.run_browser_downloads("mn", MN, fetch_fn=self.failing_fetch, store_dir=str(tmp_path))
+        assert len(records) == 5
+        assert "using the hand-saved files" in capsys.readouterr().err
+        status = sr.load_download_status("mn", str(tmp_path))
+        assert status["via"] == "hand-saved files (fallback)" and "delivered no file" in status["error"]
+
+    def test_old_or_missing_files_fail_with_the_steps(self, tmp_path, monkeypatch):
+        import pytest as _pytest
+        with _pytest.raises(RuntimeError, match="no hand-saved files from the last 7 day.*HOW_TO.txt"):
+            sr.run_browser_downloads("mn", MN, fetch_fn=self.failing_fetch, store_dir=str(tmp_path))
+        assert (tmp_path / "manual_downloads" / "mn" / "HOW_TO.txt").exists()
+        self._save_manual(tmp_path, age_days=10)
+        with _pytest.raises(RuntimeError):
+            sr.run_browser_downloads("mn", MN, fetch_fn=self.failing_fetch, store_dir=str(tmp_path))
+        monkeypatch.setenv("PP_MANUAL_FALLBACK_DAYS", "14")
+        assert len(sr.run_browser_downloads("mn", MN, fetch_fn=self.failing_fetch, store_dir=str(tmp_path))) == 5
+        monkeypatch.setenv("PP_MANUAL_FALLBACK_DAYS", "0")
+        with _pytest.raises(RuntimeError):
+            sr.run_browser_downloads("mn", MN, fetch_fn=self.failing_fetch, store_dir=str(tmp_path))
+
+    def test_a_live_download_records_how_it_arrived(self, tmp_path):
+        sr.run_browser_downloads("mn", MN, fetch_fn=TestRunner().fake_fetch({}), store_dir=str(tmp_path))
+        assert sr.load_download_status("mn", str(tmp_path)) ["via"] == "download"
+
+    def _run_all(self, tmp_path, monkeypatch, *extra, saved_days=None):
+        import run_all
+        seen = {}
+
+        def fake_sync(site, project_dir=None, store_dir=None, headless=True, timeout=0, verbose=True):
+            seen[site] = headless
+            records = sr.run_browser_downloads(site, MN, headless=headless, fetch_fn=self.failing_fetch,
+                                               store_dir=store_dir)
+            return candidate_store.upsert_candidates(site, records, store_dir=store_dir)
+        monkeypatch.setattr(sr, "sync_election_candidates", fake_sync)
+        if saved_days is not None:
+            self._save_manual(tmp_path, age_days=saved_days)
+        args = run_all.build_parser().parse_args(["--store-dir", str(tmp_path), "--states", "MN", "--no-news",
+                                                  "--no-compress", *extra])
+        status, report = run_all.run(args)
+        run_dir = next(p for p in (tmp_path / "runs").iterdir() if p.is_dir())
+        return status, report["candidates"][0], (run_dir / "report.md").read_text(), seen
+
+    def test_run_all_uses_the_fallback_and_says_so(self, tmp_path, monkeypatch):
+        status, row, md, seen = self._run_all(tmp_path, monkeypatch, saved_days=1)
+        assert status == 0 and row["ok"] and seen == {"mn": True}
+        assert "used hand-saved files from" in row["download_note"] and "used hand-saved files from" in md
+
+    def test_run_all_puts_the_manual_steps_in_the_report(self, tmp_path, monkeypatch):
+        status, row, md, _ = self._run_all(tmp_path, monkeypatch)
+        assert status == 1 and not row["ok"]
+        assert "## Manual download needed: mn" in md and "MANUAL DOWNLOAD NEEDED -- mn" in md
+        assert "cli.py manual-import mn" in md
+
+    def test_run_all_headed_shows_the_browser_for_browser_states_only(self, tmp_path, monkeypatch):
+        _, _, _, seen = self._run_all(tmp_path, monkeypatch, "--headed", saved_days=1)
+        assert seen == {"mn": False}
+
+    def test_manual_max_age_flag(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("PP_MANUAL_FALLBACK_DAYS", raising=False)
+        status, row, _, _ = self._run_all(tmp_path, monkeypatch, "--manual-max-age-days", "0", saved_days=1)
+        assert status == 1 and "manual_steps" in row
+        import os as _os
+        _os.environ.pop("PP_MANUAL_FALLBACK_DAYS", None)

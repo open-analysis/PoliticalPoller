@@ -1039,8 +1039,8 @@ Description: Reads a site's hand-saved download files from its manual
     A file saved from the viewer page as HTML is reduced to its text.
 Param[in] manual_dir:  The folder (data/manual_downloads/<site>)
 Param[in] downloads:   The site's browser_downloads items
-Param[out] files:      {name: {"content", "filename", "via": "manual file"}};
-    raises FileNotFoundError naming every missing file
+Param[out] files:      {name: {"content", "filename", "via": "manual file",
+    "path", "mtime"}}; raises FileNotFoundError naming every missing file
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
@@ -1057,7 +1057,8 @@ def read_manual_downloads(manual_dir: str, downloads: list) -> dict:
         head = content[:200].lstrip().lower()
         if head.startswith((b"<!doctype", b"<html")) or path.endswith((".html", ".htm")):
             content = _html_text_data(content.decode("utf-8", "replace")).encode("utf-8")
-        files[item["name"]] = {"content": content, "filename": os.path.basename(path), "via": "manual file"}
+        files[item["name"]] = {"content": content, "filename": os.path.basename(path), "via": "manual file",
+                               "path": path, "mtime": os.path.getmtime(path)}
     if missing:
         raise FileNotFoundError("Missing hand-saved file(s): " + ", ".join(missing)
                                 + ". See HOW_TO.txt in that folder for the steps.")

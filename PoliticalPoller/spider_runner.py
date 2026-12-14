@@ -221,6 +221,10 @@ Param[in] fetch_fn:   Injected for tests; defaults to
 Param[in] store_dir:  Data folder (the manual files live under it)
 Param[in] manual_only: Skip the browser; read the hand-saved files from
     data/manual_downloads/<site>/ (utils.read_manual_downloads)
+    When the live download fails, hand-saved files no older than
+    _manual_fallback_days() are used instead (with a warning); without them
+    it raises, pointing at the manual steps. Either way the outcome is
+    written to data/download_status_<site>.json for the run report.
 Param[out] records:   Stamped candidate records from every file
 Owner: @open-analysis
 LLM: claude-opus-5.5
@@ -230,21 +234,109 @@ def manual_download_dir(site: str, store_dir: str = None) -> str:
     return os.path.join(store_dir or "data", "manual_downloads", site)
 
 
+DEFAULT_MANUAL_FALLBACK_DAYS = 7
+
+
+def download_status_path(site: str, store_dir: str = None) -> str:
+    """data/download_status_<site>.json: how the last run got a download-only
+    site's files (live, or hand-saved fallback), or why it couldn't."""
+    return os.path.join(store_dir or "data", f"download_status_{site}.json")
+
+
+def load_download_status(site: str, store_dir: str = None) -> dict:
+    try:
+        with open(download_status_path(site, store_dir), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_download_status(site: str, store_dir: str, status: dict) -> None:
+    from datetime import datetime, timezone
+    status = {"at": datetime.now(timezone.utc).isoformat(), **status}
+    path = download_status_path(site, store_dir)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(status, f, indent=2)
+
+
+def _manual_fallback_days(config: dict) -> float:
+    """How old hand-saved files may be and still stand in for a failed live
+    download: PP_MANUAL_FALLBACK_DAYS (set by run_all.sh --manual-max-age-days),
+    else the site's manual_fallback_days, else 7. 0 turns the fallback off."""
+    env = os.environ.get("PP_MANUAL_FALLBACK_DAYS")
+    if env not in (None, ""):
+        return float(env)
+    return float(config.get("manual_fallback_days", DEFAULT_MANUAL_FALLBACK_DAYS))
+
+
+"""
+Description: Hand-saved files recent enough to stand in for a failed live
+    download.
+Param[in] manual_dir:  data/manual_downloads/<site>
+Param[in] items:       The site's download items
+Param[in] max_days:    Oldest allowed age; 0 = never fall back
+Param[out] (files, saved_at ISO date of the OLDEST file) or None
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def _recent_manual_files(manual_dir: str, items: list, max_days: float):
+    import time as _time
+    from datetime import datetime, timezone
+    from utils import read_manual_downloads
+    if max_days <= 0:
+        return None
+    try:
+        files = read_manual_downloads(manual_dir, items)
+    except FileNotFoundError:
+        return None
+    oldest = min(f["mtime"] for f in files.values())
+    if _time.time() - oldest > max_days * 86400:
+        return None
+    return files, datetime.fromtimestamp(oldest, timezone.utc).isoformat()
+
+
 def run_browser_downloads(site: str, config: dict, headless: bool = True, fetch_fn=None, store_dir: str = None,
                           manual_only: bool = False) -> list:
     from election_table_parsers import apply_county_scope, build_candidate_records, parse_delimited
+    from utils import manual_download_instructions
     start_url = config["start_urls"][0]
     specs = config["browser_downloads"]
     items = [{k: d[k] for k in ("name", "click", "label") if k in d} for d in specs]
     manual_dir = manual_download_dir(site, store_dir)
+    how_to = os.path.join(manual_dir, "HOW_TO.txt")
     if manual_only:
         from utils import read_manual_downloads
         files = read_manual_downloads(manual_dir, items)
+        from datetime import datetime, timezone
+        _write_download_status(site, store_dir, {"ok": True, "via": "manual-import", "saved_at": datetime.fromtimestamp(
+            min(f["mtime"] for f in files.values()), timezone.utc).isoformat()})
     else:
         if fetch_fn is None:
             from utils import fetch_downloads_persistent_browser as fetch_fn
-        files = fetch_fn(start_url, items, headless=headless, ready_selector=config.get("ready_selector", "table"),
-                         block_markers=config.get("block_markers"), manual_dir=manual_dir, site_name=site)
+        try:
+            files = fetch_fn(start_url, items, headless=headless,
+                             ready_selector=config.get("ready_selector", "table"),
+                             block_markers=config.get("block_markers"), manual_dir=manual_dir, site_name=site)
+            _write_download_status(site, store_dir, {
+                "ok": True, "via": ", ".join(sorted({f.get("via", "download") for f in files.values()}))})
+        except Exception as e:
+            max_days = _manual_fallback_days(config)
+            fallback = _recent_manual_files(manual_dir, items, max_days)
+            manual_download_instructions(site, start_url, items, manual_dir)   # (re)writes HOW_TO.txt
+            if fallback is None:
+                _write_download_status(site, store_dir, {"ok": False, "error": str(e)[:500], "how_to": how_to})
+                raise RuntimeError(
+                    f"{site}: the automatic download failed ({str(e).splitlines()[0][:200]}) and there are no "
+                    f"hand-saved files from the last {max_days:g} day(s) in {manual_dir}. "
+                    f"Manual steps: {how_to}") from e
+            files, saved_at = fallback
+            print(f"WARNING: {site}: the automatic download failed; using the hand-saved files in {manual_dir} "
+                  f"(saved {saved_at[:16].replace('T', ' ')} UTC).", file=sys.stderr)
+            _write_download_status(site, store_dir, {"ok": True, "via": "hand-saved files (fallback)",
+                                                     "saved_at": saved_at, "error": str(e)[:500],
+                                                     "how_to": how_to})
     records = []
     for spec in specs:
         got = files.get(spec["name"])
