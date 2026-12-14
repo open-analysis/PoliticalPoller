@@ -465,6 +465,7 @@ def check_browser_downloads(site: str, config: dict, today: date, headless: bool
             page.update(status="HTTP_ERROR", error=f"the {spec['name']!r} download was not received")
         else:
             records = apply_county_scope(parse_delimited(got["content"], spec["parser"]), config.get("state", ""))
+            page["delivered_via"] = got.get("via", "download")
             page.update(records=len(records), sample=records[:3],
                         with_office=sum(1 for r in records if r.get("office")),
                         with_party=sum(1 for r in records if r.get("party")),

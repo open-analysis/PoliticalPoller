@@ -454,59 +454,157 @@ class TestPersistentBrowserSettling:
 
 
 class TestBrowserDownloads:
-    """fetch_downloads_persistent_browser: get past the check, click each link, keep each file."""
+    """fetch_downloads_persistent_browser: get past the check, click each link, and keep the
+    file however the site hands it over (Minnesota's click opened a page with download=false
+    instead of downloading)."""
 
-    FORM = "<html><table><tr><td><a id='state'>State file</a><a id='local'>Local file</a></td></tr></table></html>"
+    FORM = ("<html><table><tr><td><a id='state'>State file</a><a id='local'>Local file</a></td></tr></table>"
+            "</html>")
+    DATA = "1;Ada Example;1;Governor;88;DFL;a;b;c;d\n2;Ben Sample;2;Auditor;88;R;a;b;c;d"
 
-    def _run(self, browser, tmp_path, steps, missing=()):
-        state, _ = browser(steps, headless=False)
-        page = state["page"]
+    class Resp:
+        def __init__(self, url, body, ctype="text/plain", disposition="", kind="document", status=200):
+            self.url, self._body, self.status = url, body, status
+            self.headers = {"Content-Type": ctype, "Content-Disposition": disposition}
+            self.request = type("Req", (), {"resource_type": kind})()
+            self.ok = status < 400
 
-        class Download:
-            def __init__(self, name):
-                self.path_ = tmp_path / f"{name}.txt"
-                self.path_.write_bytes(f"{name};data".encode())
-                self.suggested_filename = f"{name}.txt"
+        def body(self):
+            return self._body
 
-            def path(self):
-                return str(self.path_)
+    def make(self, monkeypatch, tmp_path, on_click, request_get=None):
+        test = self
 
-        class Expect:
+        class Emitter:
             def __init__(self):
-                self.value = None
+                self.handlers = {}
 
+            def on(self, event, handler):
+                self.handlers.setdefault(event, []).append(handler)
+
+            def remove_listener(self, event, handler):
+                self.handlers.get(event, []).remove(handler)
+
+            def emit(self, event, value):
+                for handler in list(self.handlers.get(event, [])):
+                    handler(value)
+
+        class Page(Emitter):
+            def __init__(self, context, url="about:blank", html=""):
+                super().__init__()
+                self.context, self.url, self.html, self.closed = context, url, html, False
+
+            def goto(self, url, **kw):
+                self.url, self.html = url, test.FORM
+
+            def content(self):
+                return self.html
+
+            def title(self):
+                return ""
+
+            def query_selector(self, selector):
+                found = BeautifulSoup(self.html, "html.parser").select_one(selector)
+                if found is None:
+                    return None
+                return type("Handle", (), {"inner_text": lambda self_: found.get_text()})()
+
+            def inner_text(self, selector):
+                return BeautifulSoup(self.html, "html.parser").get_text()
+
+            def click(self, selector):
+                on_click(self, selector)
+
+            def close(self):
+                self.closed = True
+
+        class Context(Emitter):
+            def __init__(self):
+                super().__init__()
+                self.pages = [Page(self)]
+                self.closed = False
+                self.request = type("R", (), {"get": staticmethod(request_get or (lambda url, **kw: None))})()
+
+            def close(self):
+                self.closed = True
+
+        context = Context()
+
+        class Manager:
             def __enter__(self):
-                return self
+                chromium = type("C", (), {"launch_persistent_context": lambda self_, *a, **kw: context})()
+                return type("PW", (), {"chromium": chromium})()
 
             def __exit__(self, *exc):
                 return False
 
-        clicks = []
-
-        def expect_download(timeout=None):
-            holder = Expect()
-            page._pending = holder
-            return holder
-
-        def click(selector):
-            clicks.append(selector)
-            if selector.lstrip("#") in missing:
-                raise Exception("Timeout 120000ms exceeded while waiting for event \"download\"")
-            page._pending.value = Download(selector.lstrip("#"))
-
-        page.expect_download, page.click = expect_download, click
+        monkeypatch.setattr(utils, "sync_playwright", lambda: Manager())
+        monkeypatch.setattr(utils, "Stealth", lambda: type("S", (), {"apply_stealth_sync": lambda self_, c: None})())
+        monkeypatch.setattr(utils.time, "sleep", lambda s: None)
         items = [{"name": "state", "click": "#state"}, {"name": "local", "click": "#local"}]
-        return state, clicks, (lambda: utils.fetch_downloads_persistent_browser(
-            MN, items, headless=False, ready_selector="#state", settle_seconds=1))
+        run = lambda: utils.fetch_downloads_persistent_browser(MN, items, ready_selector="#state",  # noqa: E731
+                                                               settle_seconds=1, download_timeout=2)
+        return context, run, Page
 
-    def test_files_are_downloaded_after_the_check(self, browser, tmp_path):
-        state, clicks, run = self._run(browser, tmp_path, [(MN, CAPTCHA), (MN, self.FORM)])
+    def test_a_real_download(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            path = tmp_path / f"{selector[1:]}.txt"
+            path.write_text(self.DATA)
+            page.emit("download", type("D", (), {"path": lambda self_: str(path),
+                                                 "suggested_filename": f"{selector[1:]}.txt"})())
+        context, run, _ = self.make(monkeypatch, tmp_path, click)
         files = run()
-        assert clicks == ["#state", "#local"] and files["local"]["content"] == b"local;data"
-        assert state["context"].closed and state["launch"]["accept_downloads"] is True
+        assert files["state"]["via"] == "download" and files["local"]["content"] == self.DATA.encode()
+        assert context.closed
 
-    def test_a_link_that_starts_no_download_is_explained(self, browser, tmp_path):
-        state, clicks, run = self._run(browser, tmp_path, [(MN, self.FORM)], missing={"local"})
-        with pytest.raises(utils.BrowserFetchError, match="did not start a download") as info:
+    def test_a_plain_text_file_shown_in_the_tab(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            page.url, page.html = f"https://candidates.sos.mn.gov/Media/{selector[1:]}.txt", f"<pre>{self.DATA}</pre>"
+            page.context.emit("response", self.Resp(page.url, self.DATA.encode()))
+        context, run, _ = self.make(monkeypatch, tmp_path, click)
+        files = run()
+        assert files["state"]["via"] == "response" and files["local"]["filename"] == "local.txt"
+
+    def test_page_text_when_no_response_is_usable(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            page.url, page.html = "https://candidates.sos.mn.gov/Viewer.aspx", f"<html><pre>{self.DATA}</pre></html>"
+        _, run, _ = self.make(monkeypatch, tmp_path, click)
+        assert run()["state"]["via"] == "page text"
+
+    def test_download_false_is_retried_as_download_true(self, monkeypatch, tmp_path):
+        asked = []
+
+        def click(page, selector):
+            page.url = f"https://candidates.sos.mn.gov/MediaFile.aspx?file={selector[1:]}&download=false"
+            page.html = "<html><body><p>Preparing your file...</p></body></html>"
+
+        def request_get(url, **kw):
+            asked.append(url)
+            return self.Resp(url, self.DATA.encode())
+        _, run, _ = self.make(monkeypatch, tmp_path, click, request_get)
+        files = run()
+        assert files["state"]["via"] == "download=true"
+        assert asked[0] == "https://candidates.sos.mn.gov/MediaFile.aspx?file=state&download=true"
+
+    def test_a_file_opened_in_a_new_tab(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            tab = Page(page.context, "https://candidates.sos.mn.gov/Media/x.txt", f"<pre>{self.DATA}</pre>")
+            page.context.pages.append(tab)
+            page.context.emit("page", tab)
+        context, run, Page = self.make(monkeypatch, tmp_path, click)
+        files = run()
+        assert files["state"]["via"] == "page text" and all(p.closed for p in context.pages[1:])
+
+    def test_nothing_delivered_names_where_the_browser_ended(self, monkeypatch, tmp_path):
+        def click(page, selector):
+            page.url, page.html = "https://candidates.sos.mn.gov/?download=false", "<html><p>Nothing</p></html>"
+        _, run, _ = self.make(monkeypatch, tmp_path, click, lambda url, **kw: self.Resp(url, b"<html></html>",
+                                                                                         ctype="text/html"))
+        with pytest.raises(utils.BrowserFetchError, match=r"delivered no file within 2s .*download=false") as info:
             run()
-        assert "State file" in info.value.html and state["context"].closed
+        assert "Nothing" in info.value.html
+
+    def test_delimited_detection(self):
+        assert utils._looks_like_delimited(self.DATA)
+        assert not utils._looks_like_delimited("Candidate Filings\nSearch by Office; Search by Name")
+        assert not utils._looks_like_delimited("")

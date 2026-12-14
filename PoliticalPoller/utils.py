@@ -681,18 +681,13 @@ def fetch_downloads_persistent_browser(
             page = context.pages[0] if context.pages else context.new_page()
             _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds, manual_wait_seconds)
             files = {}
+            start_url = page.url
             for item in downloads:
-                try:
-                    with page.expect_download(timeout=download_timeout * 1000) as info:
-                        page.click(item["click"])
-                    download = info.value
-                    with open(download.path(), "rb") as f:
-                        files[item["name"]] = {"content": f.read(), "filename": download.suggested_filename}
-                except Exception as e:
-                    raise BrowserFetchError(
-                        f"Clicking {item['click']!r} did not start a download ({type(e).__name__}: {e}). "
-                        "The site may have changed the link.", html=_safe_content(page), url=page.url,
-                        title=_page_title(page)) from e
+                # A capture navigates away from the form; come back for the next link.
+                if not page.query_selector(item["click"]):
+                    _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds,
+                                manual_wait_seconds)
+                files[item["name"]] = _capture_file(page, context, item["click"], download_timeout, start_url)
             return files
         except BrowserFetchError:
             raise
@@ -700,3 +695,130 @@ def fetch_downloads_persistent_browser(
             raise BrowserFetchError(f"{type(e).__name__}: {e}") from e
         finally:
             context.close()
+
+
+def _looks_like_delimited(text: str) -> bool:
+    """True for text that looks like a semicolon/comma/tab-separated data file
+    (several lines with several separators), not an HTML page's prose."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    for sep in (";", "\t", "|", ","):
+        rich = [ln for ln in lines[:50] if ln.count(sep) >= 4]
+        if len(rich) >= max(1, min(len(lines), 50) // 2):
+            return True
+    return False
+
+
+"""
+Description: Clicks a link that should hand over a file and captures the
+    file however the site delivers it. Sites differ: some send an
+    attachment (a browser "download"), some send the file as the page
+    itself (text/plain shown in the tab instead of saved), some redirect to
+    a viewer URL such as "...?download=false". In order of preference:
+      1. a browser download event
+      2. the non-HTML document (or attachment) response the click led to
+      3. the text of the page the click opened, when it is delimited data
+      4. for a "download=false" URL, the same URL with download=true,
+         fetched in the same browser session (same cookies)
+Param[in] page, context:  The Playwright page/context (on the form page)
+Param[in] selector:       CSS of the link/button
+Param[in] timeout:        Seconds to wait for something to arrive
+Param[in] form_url:       The form page's URL (to tell when the click navigated)
+Param[out] file:          {"content": bytes, "filename": str, "via": how}
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def _capture_file(page, context, selector: str, timeout: int, form_url: str) -> dict:
+    downloads, responses = [], []
+
+    def on_download(download):
+        downloads.append(download)
+
+    def on_response(response):
+        try:
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            ctype = headers.get("content-type", "").lower()
+            disposition = headers.get("content-disposition", "").lower()
+            kind = response.request.resource_type
+        except Exception:
+            return
+        if response.status >= 400:
+            return
+        if "attachment" in disposition or (kind == "document" and ctype and not ctype.startswith("text/html")):
+            responses.append(response)
+
+    new_pages = []
+
+    def on_page(new_page):
+        new_pages.append(new_page)
+        new_page.on("download", on_download)
+
+    page.on("download", on_download)
+    context.on("response", on_response)   # every tab, including one the click opens
+    context.on("page", on_page)
+    try:
+        page.click(selector)
+        waited = 0.0
+        tried_download_true = False
+        while waited <= timeout:
+            if downloads:
+                d = downloads[0]
+                with open(d.path(), "rb") as f:
+                    return {"content": f.read(), "filename": d.suggested_filename, "via": "download"}
+            for response in responses:
+                try:
+                    body = response.body()
+                except Exception:
+                    continue
+                if body:
+                    name = urlparse(response.url).path.rsplit("/", 1)[-1] or "file"
+                    return {"content": body, "filename": name, "via": "response"}
+            for shown in [page] + new_pages:
+                if shown.url in (form_url, "about:blank"):
+                    continue
+                text = _page_text(shown)
+                if _looks_like_delimited(text):
+                    return {"content": text.encode("utf-8"), "filename": urlparse(shown.url).path.rsplit("/", 1)[-1],
+                            "via": "page text"}
+                if "download=false" in shown.url.lower() and not tried_download_true:
+                    tried_download_true = True
+                    alt = re.sub(r"(?i)download=false", "download=true", shown.url)
+                    resp = context.request.get(alt, timeout=60000)
+                    body = resp.body() if resp.ok else b""
+                    ctype = {k.lower(): v for k, v in resp.headers.items()}.get("content-type", "").lower()
+                    if body and (not ctype.startswith("text/html") or _looks_like_delimited(
+                            body.decode("utf-8", "replace"))):
+                        return {"content": body, "filename": urlparse(alt).path.rsplit("/", 1)[-1],
+                                "via": "download=true"}
+            time.sleep(0.5)
+            waited += 0.5
+        last = new_pages[-1] if new_pages else page
+        raise BrowserFetchError(
+            f"Clicking {selector!r} delivered no file within {timeout}s (the browser ended on {last.url}"
+            + (" in a new tab" if new_pages else "") + "). The page it showed is saved with the check report.",
+            html=_safe_content(last), url=last.url, title=_page_title(last))
+    finally:
+        for target, event, handler in ((page, "download", on_download), (context, "response", on_response),
+                                       (context, "page", on_page)):
+            try:
+                target.remove_listener(event, handler)
+            except Exception:
+                pass
+        for extra in new_pages:
+            try:
+                extra.close()
+            except Exception:
+                pass
+
+
+def _page_text(page) -> str:
+    """The visible text of a page: a plain-text file shown in a tab is wrapped
+    in <pre> by Chromium, so this is the file's text."""
+    try:
+        pre = page.query_selector("pre")
+        if pre is not None:
+            return pre.inner_text()
+        return page.inner_text("body")
+    except Exception:
+        return ""
