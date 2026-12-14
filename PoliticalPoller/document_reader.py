@@ -36,10 +36,11 @@ _DATE_IN_NAME_RE = re.compile(r"(?<!\d)(\d{1,2})[-._](\d{1,2})[-._](\d{2,4})(?!\
 
 
 """
-Description: Works out a document's type from its URL, then its first bytes.
+Description: Works out a document's type from its URL, then its bytes
+    (an HTML page holding the list as a table counts as "html").
 Param[in] content:  The file's bytes
 Param[in] url:      Where it came from
-Param[out] kind:    "pdf", "xlsx", "csv" or "" (unknown)
+Param[out] kind:    "pdf", "xlsx", "csv", "html" or "" (unknown)
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
@@ -51,6 +52,10 @@ def document_kind(content: bytes, url: str = "") -> str:
         return "xlsx"
     if path.endswith((".csv", ".txt")):
         return "csv"
+    head = content[:4096].lstrip().lower()
+    if path.endswith((".html", ".htm", ".aspx", ".asp", ".php")) or head.startswith((b"<!doctype html", b"<html")) \
+            or b"<table" in content[:200000].lower():
+        return "html"
     return ""
 
 
@@ -134,6 +139,12 @@ def parse_document(content: bytes, url: str, config: dict) -> list:
         rows = xlsx_rows(content, config)
     elif kind == "csv":
         rows = csv_rows(content)
+    elif kind == "html":
+        # The "document" is a web page with the list as an HTML table
+        # (Colorado links its official candidate list this way).
+        from election_table_parsers import parse_table
+        html = content.decode("utf-8", "replace")
+        return parse_table(Selector(text=html), "header_table", config.get("table_parser_config") or {})
     else:
         raise ValueError(f"Can't tell what kind of document {url!r} is; set document_type in its config.")
     return parse_rows(rows, config.get("table_parser_config") or {})
@@ -190,7 +201,12 @@ def locate_document(config: dict, fetch) -> dict:
         seen.add(url)
         candidates.append((url, text))
     if not candidates:
-        raise RuntimeError(f"no link on {config['landing_url']} matches {config['link_pattern']!r}")
+        from state_check import candidate_links
+        seen_links = candidate_links(selector, landing["url"], limit=8)
+        hint = ("; candidate-list links on the page: "
+                + "; ".join(f"{l['text'] or '(no text)'} <{l['url']}>" for l in seen_links)) if seen_links else \
+            "; the page has no candidate-list links at all (it may build them with JavaScript: try requires_browser)"
+        raise RuntimeError(f"no link on {config['landing_url']} matches {config['link_pattern']!r}{hint}")
     prefer = config.get("prefer") or []
     candidates.sort(key=lambda c: _link_rank(c[0], c[1], prefer), reverse=True)
     url, text = candidates[0]
@@ -204,7 +220,8 @@ Description: Locates, downloads and parses every document of a document
     and an all-counties file) and returns stamped candidate records.
 Param[in] site:    Key in document_site_configs.DOCUMENT_SITE_CONFIGS
 Param[in] fetch:   A function url -> Fetcher.fetch()-shaped dict; None
-    builds a state_check.Fetcher (robots.txt honoured)
+    builds a state_check.Fetcher (robots.txt honoured), or the Playwright
+    browser for configs with requires_browser=True
 Param[out] records: List of dicts shaped like run_election_spider() output
 Owner: @open-analysis
 LLM: claude-opus-5.5
@@ -212,7 +229,10 @@ LLM: claude-opus-5.5
 def run_document_site(site: str, fetch=None) -> list:
     from document_site_configs import get_document_site_config
     config = get_document_site_config(site)
-    if fetch is None:
+    if fetch is None and config.get("requires_browser"):
+        from utils import fetch_persistent_browser_raw
+        fetch = lambda url: fetch_persistent_browser_raw(url, block_markers=config.get("block_markers"))  # noqa: E731
+    elif fetch is None:
         from state_check import Fetcher
         fetch = Fetcher(delay=2.0).fetch
     records = []

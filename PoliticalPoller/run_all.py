@@ -152,6 +152,11 @@ def _sync_one(site: str, project_dir: str, store_dir: str, timeout: int) -> dict
     started = time.time()
     row = {"site": site, "ok": False, "new_candidates": [], "new_offices": [], "updated": 0,
            "unchanged": 0, "review": [], "collisions": [], "records": 0, "error": None}
+    until = state_registry.off_cycle_until(site)
+    if until:
+        # Nothing new can appear before the next filing period; don't hit the site.
+        row.update(ok=True, skipped=f"off cycle until {until}", seconds=0.0)
+        return row
     try:
         summary = sync_election_candidates(site, project_dir=project_dir, store_dir=store_dir,
                                            headless=True, timeout=timeout, verbose=False)
@@ -223,6 +228,9 @@ def _parallel(fn, items, workers: int, label: str, serial=()):
 
 def _progress(label: str, row: dict) -> None:
     name = row.get("site") or row.get("outlet")
+    if row.get("skipped"):
+        print(f"  [{label}] {name:<24} skip {row['skipped']}", flush=True)
+        return
     if row.get("ok") and not row.get("error"):
         extra = (f"{len(row['new_candidates'])} new, {len(row['new_offices'])} new offices, {row['records']} rows"
                  if "new_candidates" in row else f"{row['articles']} articles, {row['new_articles']} new")
@@ -281,7 +289,7 @@ def write_report(report: dict, run_dir: str) -> str:
         lines += [f"## Candidates: {new_total} new people, {office_total} new filings by known people", "",
                   "| Site | Status | New | New offices | Updated | Rows | Time |", "|---|---|---|---|---|---|---|"]
         for r in sorted(cands, key=lambda r: r["site"]):
-            status = "ok" if r["ok"] else f"FAIL: {r['error']}"
+            status = (r["skipped"] if r.get("skipped") else "ok") if r["ok"] else f"FAIL: {r['error']}"
             lines.append(f"| {r['site']} | {status} | {len(r['new_candidates'])} | {len(r['new_offices'])} | "
                          f"{r['updated']} | {r['records']} | {r.get('seconds')}s |")
         lines.append("")

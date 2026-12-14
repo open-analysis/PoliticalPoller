@@ -43,6 +43,13 @@ LLM: claude-sonnet-5
 #                 "value": <its "All" option>}; ElectionSpider first posts that
 #                 choice so one response holds every row (see
 #                 ElectionSpider._page_size_request()).
+#   election_select (optional) {"param": "e"}: read the page's election
+#                 dropdown and move every start URL to the next upcoming
+#                 election (election_select.py), so configs don't go stale.
+#   off_cycle_until (optional) "YYYY-MM-DD": the site has no election with
+#                 candidate filing before this date; the state check doesn't
+#                 count its between-cycles answers as failures and the
+#                 all-states run skips it until then.
 #   block_markers (optional) case-insensitive substrings that mark this site's
 #                 bot-protection page (default "captcha", "radware").
 #   postback_paging  (optional) {} or {"pager_selector": CSS, "max_pages": N};
@@ -51,7 +58,7 @@ LLM: claude-sonnet-5
 #   follow_links  (optional) {"pattern": URL regex, "text_pattern": link-text
 #                 regex, "exclude": URL regex}; links on a start page that
 #                 match are crawled and parsed too (index pages, one level).
-VERIFICATION_LEVELS = ("layout_observed", "url_only")
+VERIFICATION_LEVELS = ("layout_observed", "links_observed", "url_only")
 
 # Washington: county filter ids are the alphabetical position of the county
 # in the site's own dropdown (17 = King, 18 = Kitsap, 27 = Pierce, 28 = San
@@ -66,7 +73,8 @@ WA_COUNTY_IDS = range(1, 41)
 KY_CATEGORY_IDS = range(1, 28)
 
 
-def _bpro_config(state: str, host: str, urls: list, notes: str, verification: str) -> dict:
+def _bpro_config(state: str, host: str, urls: list, notes: str, verification: str, param: str = "eid",
+                 **extra) -> dict:
     """The Dakota/Montana/New Mexico candidate lists share one ASP.NET
     CandidateList.aspx design (likely one vendor), so one parser config
     covers them. South Dakota's was observed live with these columns:
@@ -82,8 +90,12 @@ def _bpro_config(state: str, host: str, urls: list, notes: str, verification: st
         # Telerik RadGrid paged by postback ("380 items in 4 pages" on Montana).
         "postback_paging": {},
         "pagination_hint_regex": r"(\d+)\s+items?\s+in\s+(\d+)\s+pages?",
+        # The page's election dropdown lists every election with its date, so
+        # the next upcoming one is picked each run (election_select.py).
+        "election_select": {"param": param},
         "verification": verification,
         "notes": notes,
+        **extra,
     }
 
 
@@ -128,14 +140,18 @@ ELECTION_SITE_CONFIGS = {
         # Walk the grid's numbered pager links by postback (ElectionSpider.
         # _next_page_request); the hint above then only fires if that fails.
         "postback_paging": {},
+        # The election dropdown lists every election with its date ("GENERAL
+        # 2027 (11/02/2027) (General)" = 906, "PRIMARY 2027 (08/03/2027)" = 905,
+        # seen Dec 2026); the next upcoming primary/general is picked each run
+        # and every URL's e= is rewritten to it.
+        "election_select": {"param": "e"},
         "verification": "layout_observed",
         "notes": (
-            "Columns (seen on the e=898 primary page): District Type, District, Race, Term Type, "
-            "Term Length, Name, Mailing Address, Email, Phone, Filing Date, Party Preference, "
-            "Status, Election Status, Ballot Order. Only the first page (100 rows) of each URL is "
-            "fetched; the spider logs a warning when a page has more. A statewide or large-county "
-            "list (e.g. King) will be incomplete until postback paging is added. e=899 is the "
-            "2026 general per the research notes and was not itself fetched."
+            "Columns (seen on the e=898/899 pages): District Type, District, Race, Term Type, "
+            "Term Length, Name, Mailing Address, Email, Phone, Filing Date, Party Preference. "
+            "The configured e= is only a starting point: election_select moves every URL to the next "
+            "upcoming election (PRIMARY 2027, e=905, as of Dec 2026). A county page with no races "
+            "for that election shows the grid with no rows (NONE_FILED in the state check)."
         ),
     },
     "ok": {
@@ -180,7 +196,7 @@ ELECTION_SITE_CONFIGS = {
     "fl": {
         "state": "Florida",
         "allowed_domains": ["dos.elections.myflorida.com"],
-        "start_urls": ["https://dos.elections.myflorida.com/candidates/CanList.asp?elecid=20261103-GEN"],
+        "start_urls": ["https://dos.elections.myflorida.com/candidates/CanList.asp?elecid=20281107-GEN"],
         "requires_browser": False,
         "table_parser": "header_table",
         # Seen live (Dec 2026): one table per office, the office name is a bold
@@ -189,7 +205,13 @@ ELECTION_SITE_CONFIGS = {
         # "Moody, Ashley (REP), Incumbent" with a CanDetail.asp?account=N link.
         "table_parser_config": {
             "group_rows": "office",
-            "office_heading_xpath": "preceding::*[self::b or self::strong][1]",
+            # Nearest text-bearing heading-like element before each table. Broader
+            # than <b>/<strong> because the Dec 2026 check found 867 candidates
+            # but no offices: the candidate tables are nested in a layout table,
+            # so the heading may be a plain <td>/<font> cell.
+            "office_heading_xpath": ("preceding::*[self::b or self::strong or self::font or self::h2 or "
+                                     "self::h3 or self::h4 or self::caption or self::td or self::th]"
+                                     "[normalize-space()][not(.//table)][1]"),
             "party_in_name": True,
             "filer_id_href_regex": r"account=(\d+)",
         },
@@ -197,9 +219,10 @@ ELECTION_SITE_CONFIGS = {
         "notes": (
             "Federal, statewide and legislative races only; county races are with the 67 county "
             "Supervisors of Elections. Status is Elected/Defeated/Qualified etc. The office heading "
-            "is outside each table (office_heading_xpath); the exact tag (<b> vs <strong>) was read "
-            "from a text rendering, so confirm with ./check_states.sh fl. The elecid for the next "
-            "general is YYYYMMDD-GEN (e.g. 20281107-GEN)."
+            "is outside each table (office_heading_xpath). Pointed at the 2028 general (20281107-GEN): "
+            "Florida candidates appear on the list as soon as they open a campaign account, long "
+            "before qualifying, so this is where new candidates show up. The 2026 list is "
+            "20261103-GEN."
         ),
     },
     "mo": {
@@ -217,6 +240,9 @@ ELECTION_SITE_CONFIGS = {
             "office_heading_xpath": "preceding::h3[1]",
             "party_heading_xpath": "preceding::*[self::i or self::em][1]",
         },
+        # Next statewide filing opens Feb 2028; until then the page keeps showing
+        # the 2026 primary, which still parses (510 rows in the Dec 2026 check).
+        "off_cycle_until": "2028-01-01",
         "verification": "layout_observed",
         "notes": (
             "Plain GET shows the site's current default election (the 2026 PRIMARY at last check; "
@@ -256,6 +282,10 @@ ELECTION_SITE_CONFIGS = {
         "requires_browser": False,
         "table_parser": "header_table",
         "table_parser_config": {},
+        # No state-run election until the 2028 primary; between cycles the page
+        # shows no table for a past election (seen Dec 2026), which is expected.
+        # Switch to ?election=28prim once Alaska posts it.
+        "off_cycle_until": "2028-01-01",
         "verification": "url_only",
         "notes": (
             "Seen Dec 2026: for an election that has already happened the page shows no candidate "
@@ -264,6 +294,19 @@ ELECTION_SITE_CONFIGS = {
             "28gen. Candidates are populated from a selected election, possibly by JavaScript; if a "
             "current election also shows no <table>, set requires_browser=True. State offices only."
         ),
+    },
+    # Found by the Dec 2026 state check: Kansas's elections landing page links a
+    # "Candidate List" page. Columns not seen yet.
+    "ks": {
+        "state": "Kansas",
+        "allowed_domains": ["sos.ks.gov"],
+        "start_urls": ["https://sos.ks.gov/elections/elections_upcoming_candidate.aspx"],
+        "requires_browser": False,
+        "table_parser": "header_table",
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "links_observed",
+        "notes": ("Linked as \"Candidate List\" from sos.ks.gov's elections pages (Dec 2026 check). Its "
+                  "layout has not been read; run ./check_states.sh ks and adjust header_aliases."),
     },
     # Maryland moved to document_site_configs.py: its list pages have no
     # <table> (each candidate is a block of labelled fields) but link CSVs.
@@ -301,6 +344,11 @@ ELECTION_SITE_CONFIGS = {
         # Candidate | Status | Filed; the Candidate cell also holds the mailing
         # address and the campaign website.
         "table_parser_config": {"name_first_line": True, "website_in_name_cell": True},
+        # No state election until 2028 (the 2028 list will be genl_fcddt_2028.html).
+        # The Dec 2026 check got Delaware's firewall page ("Request Rejected")
+        # instead of the list; if --browser-fallback parses it, set
+        # requires_browser=True.
+        "off_cycle_until": "2028-01-01",
         "verification": "layout_observed",
         "notes": (
             "The statewide list includes county offices; an Excel version (same name, .xlsx) also "
@@ -316,7 +364,7 @@ ELECTION_SITE_CONFIGS = {
         "Preference, Ballot Order, Status). The election dropdown also offers FEDERAL GENERAL 2026 "
         "(11/03/2026); its e= value was not visible -- ./check_states.sh mt lists it. County races "
         "are with county election administrators.",
-        "layout_observed"),
+        "layout_observed", param="e", off_cycle_until="2028-01-01"),
     "nd": _bpro_config(
         "North Dakota", "vip.sos.nd.gov",
         ["https://vip.sos.nd.gov/candidatelist.aspx?eid=346"],

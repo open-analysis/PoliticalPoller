@@ -148,7 +148,7 @@ class TestDocumentAndLanding:
         assert ok and ok[0]["sample"][0]["candidate_name"] == "Ada Example"
         assert ok[0]["sample"][0]["party"] == "Democratic" and ok[0]["sample"][0]["office"] == "Governor / Lt. Governor"
         assert result["status"] == "PARTIAL"  # the all-counties landing page 404s in this fake
-        assert result["stale"] is True
+        assert result["stale"] is False  # Maryland is off cycle until 2028, so a past list is expected
 
     def test_unconfigured_state_lists_candidate_links(self):
         entry = state_registry.STATES["GA"]
@@ -212,7 +212,8 @@ class TestOutletCheck:
 
     def test_discovery_failure_is_explained(self):
         result = sc.check_outlet("mn_startribune", FakeFetcher(default=page("<html></html>")))
-        assert result["status"] == "EMPTY" and "news_outlets.py" in result["problems"][0]
+        assert result["status"] == "EMPTY" and "news_outlets.py" in result["problems"][-1]
+        assert any("not a feed" in p for p in result["problems"])
 
     def test_news_only_cli(self, tmp_path):
         status = sc.main(["MN", "--news-only", "--out", str(tmp_path), "--no-save"],

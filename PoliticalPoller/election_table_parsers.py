@@ -335,6 +335,9 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                          table (Florida: a bold line before each table), e.g.
                          "preceding::*[self::b or self::strong][1]". Used with
                          group_rows="office"
+        ignore_districts  district values that aren't a real district and
+                         shouldn't be added to the office (Maryland's statewide
+                         rows say "State Of Maryland")
         website_in_name_cell  True: with no website column, take the first
                          http(s) link in the name cell (Delaware)
         party_heading_xpath  XPath, relative to each table, to a label naming
@@ -353,6 +356,7 @@ def parse_header_table(selector: Selector, config: dict) -> list:
     skip_patterns = [re.compile(p, re.I) for p in config.get("skip_office_patterns") or []]
     skip_names = {n.lower() for n in config.get("skip_names") or []}
     min_matches = config.get("min_header_matches", 2)
+    ignore_districts = {d.lower() for d in config.get("ignore_districts") or []}
 
     records, columns, group_value, table_party, table_group = [], None, None, "", ""
     for table in selector.css(config.get("table_selector", "table")):
@@ -362,16 +366,19 @@ def parse_header_table(selector: Selector, config: dict) -> list:
         nested = bool(table.xpath("ancestor::table"))
         if nested:
             saved_columns, columns = columns, None
+        # Office/party headings outside the table: looked up for nested tables
+        # too, since old layout-table sites (Florida) nest each office's
+        # candidate table inside a page-layout table.
         heading_xpath = config.get("office_heading_xpath")
-        if heading_xpath and not nested:
+        if heading_xpath:
             heading = table.xpath(heading_xpath)
-            table_group = _cell_plain_text(heading[0]) if heading else ""
-        elif not nested:
-            table_group = ""
+            if heading or not nested:
+                table_group = _cell_plain_text(heading[0]) if heading else ""
         party_xpath = config.get("party_heading_xpath")
-        if party_xpath and not nested:
+        if party_xpath:
             heading = table.xpath(party_xpath)
-            table_party = _cell_plain_text(heading[0]) if heading else ""
+            if heading or not nested:
+                table_party = _cell_plain_text(heading[0]) if heading else ""
         elif not nested:
             table_party = ""
         for row in table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
@@ -380,7 +387,7 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                 continue
             texts = [_cell_plain_text(c) for c in cells]
 
-            mapping = _map_columns(texts, aliases)
+            mapping = _map_columns([_header_cell_text(c) for c in cells], aliases)
             if len(mapping) >= min_matches and "candidate_name" in mapping:
                 columns, group_value = mapping, None
                 continue
@@ -429,6 +436,8 @@ def parse_header_table(selector: Selector, config: dict) -> list:
             level = value("office_level") or ((group or "") if group_field == "office_level" else "")
             office = value("office") or ((group or "") if group_field == "office" else "")
             district = value("district")
+            if district.lower() in ignore_districts:
+                district = ""
             if district and district.lower() not in (level.lower(), office.lower()):
                 office = f"{office} ({district})" if office else district
             if any(p.search(office) for p in skip_patterns):
@@ -497,6 +506,20 @@ def parse_table(selector: Selector, parser_name: str, parser_config: dict) -> li
     return parser(selector, parser_config or {})
 
 
+_BARE_DOMAIN_RE = re.compile(r"^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$", re.I)
+
+
+def normalize_website(value):
+    """A campaign website as a full URL: lists often write "www.janedoe.com"
+    or "janedoe.com", which browsers (and the website's link filter) would
+    treat as a relative path. Anything that isn't a bare domain is left as it
+    is; empty stays empty."""
+    text = (value or "").strip()
+    if text and _BARE_DOMAIN_RE.match(text):
+        return "https://" + text
+    return value
+
+
 def build_candidate_records(records: list, site: str, state: str, source_url: str) -> list:
     """Stamps parse_table()'s raw rows (office_level/office/candidate_name/
     party/website/file_date) with the same crawl metadata ElectionSpider
@@ -516,7 +539,7 @@ def build_candidate_records(records: list, site: str, state: str, source_url: st
             "office": r.get("office"),
             "candidate_name": r.get("candidate_name"),
             "party": r.get("party"),
-            "website": r.get("website"),
+            "website": normalize_website(r.get("website")),
             "file_date": r.get("file_date"),
             "filer_id": r.get("filer_id") or None,
             "status": r.get("status") or None,
@@ -555,6 +578,7 @@ def parse_rows(rows, config: dict) -> list:
     min_matches = config.get("min_header_matches", 2)
 
     name_parts = list(config.get("name_parts") or [])
+    ignore_districts = {d.lower() for d in config.get("ignore_districts") or []}
     records, columns, group_value = [], None, None
     for row in rows:
         raw = ["" if c is None else str(c) for c in row]
@@ -593,6 +617,8 @@ def parse_rows(rows, config: dict) -> list:
         level = value("office_level") or (group_value if group_field == "office_level" else "")
         office = value("office") or (group_value if group_field == "office" else "")
         district = value("district")
+        if district.lower() in ignore_districts:
+            district = ""
         if district and district.lower() not in (level.lower(), office.lower()):
             office = f"{office} ({district})" if office else district
         if any(p.search(office) for p in skip_patterns):
@@ -603,3 +629,65 @@ def parse_rows(rows, config: dict) -> list:
             "filer_id": value("filer_id"), "status": value("status"), "write_in": value("write_in"),
         })
     return records
+
+
+"""
+Description: The links on an index page that a site's follow_links config
+    selects (Virginia's list of candidate lists): absolute URLs matching
+    "pattern", not matching "exclude", whose link text matches
+    "text_pattern" (each optional except pattern). Shared by ElectionSpider
+    and the state check so both follow the same links.
+Param[in] selector:     parsel Selector or Scrapy response for the page
+Param[in] base_url:     The page's URL
+Param[in] follow_cfg:   The site's follow_links config
+Param[out] urls:        List of absolute URLs, in page order, no repeats
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def follow_link_urls(selector, base_url: str, follow_cfg: dict) -> list:
+    from urllib.parse import urljoin
+    pattern = re.compile(follow_cfg["pattern"], re.I)
+    exclude = re.compile(follow_cfg["exclude"], re.I) if follow_cfg.get("exclude") else None
+    text_pattern = re.compile(follow_cfg["text_pattern"], re.I) if follow_cfg.get("text_pattern") else None
+    urls = []
+    for a in selector.css("a[href]"):
+        url = urljoin(base_url, a.attrib["href"])
+        text = " ".join(" ".join(a.css("::text").getall()).split())
+        if url in urls or not pattern.search(url) or (exclude and exclude.search(url)):
+            continue
+        if text_pattern and not text_pattern.search(text):
+            continue
+        urls.append(url)
+    return urls
+
+
+"""
+Description: True when a page has a candidate table header the
+    header_table parser recognises, whether or not any rows follow it.
+    Lets the state check tell "nobody has filed for this yet" (a real,
+    normal answer early in a filing period) from "the parser can't read
+    this page".
+Param[in] selector:  parsel Selector over the page
+Param[in] config:    The site's table_parser_config
+Param[out] found:    bool
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def has_candidate_header(selector, config: dict) -> bool:
+    config = config or {}
+    aliases = {**DEFAULT_HEADER_ALIASES, **(config.get("header_aliases") or {})}
+    min_matches = config.get("min_header_matches", 2)
+    for table in selector.css(config.get("table_selector", "table")):
+        for row in table.xpath("./tr | ./thead/tr | ./tbody/tr")[:3]:
+            texts = [_header_cell_text(c) for c in row.xpath("./th | ./td")]
+            mapping = _map_columns(texts, aliases)
+            if len(mapping) >= min_matches and "candidate_name" in mapping:
+                return True
+    return False
+
+
+def _header_cell_text(cell) -> str:
+    """A header cell's text without the text of any dropdown inside it
+    (grid filter rows put every filter option in the header cell)."""
+    parts = cell.xpath(".//text()[not(ancestor::select) and not(ancestor::option) and not(ancestor::script)]").getall()
+    return " ".join(" ".join(parts).split())

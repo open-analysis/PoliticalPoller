@@ -40,6 +40,14 @@ from PoliticalPoller.items import NewsArticleItem
 from PoliticalPoller.site_configs import get_site_config
 
 
+def fix_feed_url(url: str) -> str:
+    """BLOX (TownNews) homepages advertise a "#topstory" keyword feed, which
+    is usually empty; drop the keyword so the feed lists every new article."""
+    if "f=rss" in url and "topstory" in url:
+        url = re.sub(r"&k(%5B%5D|\[\])=%23topstory", "", url)
+    return url
+
+
 def _clean_text(value) -> str:
     """Feed text without HTML tags, entities or extra whitespace."""
     text = re.sub(r"<[^>]+>", " ", value or "")
@@ -118,9 +126,14 @@ class NewsSpider(scrapy.Spider):
             for url in self.feeds:
                 yield scrapy.Request(url, callback=self.parse_feed)
             return
-        yield scrapy.Request(self.homepage, callback=self.discover_feeds)
+        # A homepage that refuses us (403) still lets the common feed paths be tried.
+        yield scrapy.Request(self.homepage, callback=self.discover_feeds, errback=self._homepage_failed)
         root = "{0.scheme}://{0.netloc}".format(urlparse(self.homepage))
         yield scrapy.Request(root + "/robots.txt", callback=self.discover_sitemaps, dont_filter=True)
+
+    def _homepage_failed(self, failure):
+        self.logger.info("%s: homepage failed (%s); trying common feed paths", self.site, failure.value)
+        yield from self.probe_common_paths()
 
     """
     Description: Scrapy 2.13+ entry point; yields what start_requests()
@@ -145,11 +158,30 @@ class NewsSpider(scrapy.Spider):
             href = link.attrib.get("href")
             if href:
                 found.append((response.urljoin(href), (link.attrib.get("title") or "")))
+        found = [(fix_feed_url(url), title) for url, title in found]
         found.sort(key=lambda f: not re.search(r"politic|election|government|news", f[0] + f[1], re.I))
         for url, _ in found[:2]:
             yield scrapy.Request(url, callback=self.parse_feed)
         if not found:
-            self.logger.info("%s: homepage advertises no RSS/Atom feed", self.site)
+            self.logger.info("%s: homepage advertises no RSS/Atom feed; trying common feed paths", self.site)
+            yield from self.probe_common_paths()
+
+    """
+    Description: When no feed is configured or advertised, tries the common
+        CMS feed paths (news_outlets.COMMON_FEED_PATHS). Paths that are not
+        feeds parse to nothing, so only real feeds produce articles.
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def probe_common_paths(self):
+        try:
+            from PoliticalPoller.news_outlets import COMMON_FEED_PATHS
+        except ImportError:  # pragma: no cover
+            from news_outlets import COMMON_FEED_PATHS
+        root = "{0.scheme}://{0.netloc}".format(urlparse(self.homepage))
+        for path in COMMON_FEED_PATHS:
+            yield scrapy.Request(root + path, callback=self.parse_feed, dont_filter=True,
+                                 meta={"handle_httpstatus_list": [403, 404, 410]})
 
     """
     Description: Follows the news sitemaps named in robots.txt ("Sitemap:"
@@ -173,6 +205,8 @@ class NewsSpider(scrapy.Spider):
     LLM: claude-opus-5.5
     """
     def parse_feed(self, response):
+        if getattr(response, "status", 200) >= 400:
+            return
         sel = scrapy.Selector(text=response.text, type="xml")
         sel.remove_namespaces()
         cutoff = datetime.now(timezone.utc) - timedelta(days=self.max_age_days)

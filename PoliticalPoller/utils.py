@@ -151,7 +151,8 @@ Param[in] markers:  Case-insensitive substrings; None = DEFAULT_BLOCK_MARKERS
 Owner: @open-analysis
 LLM: claude-sonnet-5
 """
-DEFAULT_BLOCK_MARKERS = ("captcha", "radware")
+# "request rejected" is the F5 firewall page Delaware and New Mexico serve to scripts.
+DEFAULT_BLOCK_MARKERS = ("captcha", "radware", "request rejected", "the requested url was rejected")
 
 
 def _looks_blocked(content: str, markers=None) -> bool:
@@ -499,3 +500,52 @@ def group_by_office(records: list) -> dict:
         }
         grouped.setdefault(level, {}).setdefault(office, []).append(candidate)
     return grouped
+
+
+"""
+Description: Fetches one URL in the persistent Playwright browser and
+    returns it in the same shape as state_check.Fetcher.fetch(), bytes
+    included -- for document states whose sites refuse plain HTTP clients
+    (HTTP 403 to scripts). Pages are opened in a tab (so JavaScript
+    challenges run); files (PDF/XLSX/CSV) are downloaded with the browser's
+    own request context after visiting the site's home page, so they carry
+    the same cookies. Raises like fetch_soup_persistent_browser() when a
+    CAPTCHA appears while headless.
+Param[in] url:            Page or file to fetch
+Param[in] user_data_dir:  Persistent profile directory
+Param[in] headless:       Hide the window
+Param[in] block_markers:  See _looks_blocked
+Param[out] result:        {"status", "url", "text", "content",
+    "content_type", "error", "robots_blocked": False}
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def fetch_persistent_browser_raw(url: str, user_data_dir: str = DEFAULT_PROFILE_DIR, headless: bool = True,
+                                 block_markers=None) -> dict:
+    import re as _re
+    is_file = bool(_re.search(r"\.(pdf|xlsx?|csv)(\?|$)", urlparse(url).path + "?", _re.I))
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(user_data_dir, headless=headless,
+                                                       viewport={"width": 1920, "height": 1080})
+        try:
+            Stealth().apply_stealth_sync(context)
+            page = context.pages[0] if context.pages else context.new_page()
+            if is_file:
+                parts = urlparse(url)
+                page.goto(f"{parts.scheme}://{parts.netloc}/", wait_until="domcontentloaded", timeout=30000)
+                resp = context.request.get(url, timeout=60000)
+                body = resp.body()
+                return {"status": resp.status, "url": resp.url, "text": "", "content": body,
+                        "content_type": resp.headers.get("content-type", ""),
+                        "error": None if resp.ok else f"HTTP {resp.status}", "robots_blocked": False}
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            content = page.content()
+            if _looks_blocked(content, block_markers):
+                raise RuntimeError("Blocked in the browser too" + (" (headless; re-run with --headed to solve a "
+                                                                   "CAPTCHA)" if headless else ""))
+            status = resp.status if resp else 200
+            return {"status": status, "url": page.url, "text": content, "content": content.encode(),
+                    "content_type": "text/html", "error": None if status < 400 else f"HTTP {status}",
+                    "robots_blocked": False}
+        finally:
+            context.close()

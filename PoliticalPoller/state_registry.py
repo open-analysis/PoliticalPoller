@@ -40,7 +40,7 @@ STATES = {
     "IL": {"name": "Illinois", "source_type": "html", "landing_url": "https://www.elections.il.gov/ElectionOperations/CandidateOfficeFilingSearch.aspx", "election_site": "il"},
     "IN": {"name": "Indiana", "source_type": "document", "landing_url": "https://www.in.gov/sos/elections/candidate-information/"},
     "IA": {"name": "Iowa", "source_type": "document", "landing_url": "https://sos.iowa.gov/elections/candidates", "document_site": "ia"},
-    "KS": {"name": "Kansas", "source_type": "html", "landing_url": "https://sos.ks.gov/elections/elections_upcoming_candidate.aspx"},
+    "KS": {"name": "Kansas", "source_type": "html", "landing_url": "https://sos.ks.gov/elections/elections_upcoming_candidate.aspx", "election_site": "ks"},
     "KY": {"name": "Kentucky", "source_type": "html", "landing_url": "https://web.sos.ky.gov/CandidateFilings/", "election_site": "ky"},
     "LA": {"name": "Louisiana", "source_type": "html", "landing_url": "https://voterportal.sos.la.gov/candidateinquiry"},
     "ME": {"name": "Maine", "source_type": "document", "landing_url": "https://www.maine.gov/sos/elections-voting/upcoming-elections", "document_site": "me"},
@@ -51,7 +51,7 @@ STATES = {
     "MS": {"name": "Mississippi", "source_type": "html", "landing_url": "https://sos.ms.gov/content/CandidateQualifying/default.aspx"},
     "MO": {"name": "Missouri", "source_type": "html", "landing_url": "https://s1.sos.mo.gov/candidatesonweb/", "election_site": "mo"},
     "MT": {"name": "Montana", "source_type": "html", "landing_url": "https://candidatefiling.mt.gov/candidatefiling/", "election_site": "mt"},
-    "NE": {"name": "Nebraska", "source_type": "document", "landing_url": "https://sos.nebraska.gov/elections"},
+    "NE": {"name": "Nebraska", "source_type": "document", "landing_url": "https://sos.nebraska.gov/elections", "document_site": "ne"},
     "NV": {"name": "Nevada", "source_type": "html", "landing_url": "https://www.nvsos.gov/SOSCandidateServices/AnonymousAccess/CEFDSearchUU/CertCandList.aspx"},
     "NH": {"name": "New Hampshire", "source_type": "document", "landing_url": "https://www.sos.nh.gov/elections", "document_site": "nh"},
     "NJ": {"name": "New Jersey", "source_type": "document", "landing_url": "https://www.nj.gov/state/elections/"},
@@ -122,3 +122,38 @@ def available_states() -> list:
 def scraper_key(entry: dict):
     """The site key a state's scraper runs under, or None."""
     return entry.get("election_site") or entry.get("document_site") or entry.get("county_site")
+
+
+"""
+Description: The config of any scraper site key: an HTML election site, a
+    document site, or a county sub-site. None for county-state keys
+    ("tx") and unknown keys.
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def site_config(key: str):
+    from election_site_configs import ELECTION_SITE_CONFIGS
+    from document_site_configs import DOCUMENT_SITE_CONFIGS
+    import county_site_configs
+    if key in ELECTION_SITE_CONFIGS:
+        return ELECTION_SITE_CONFIGS[key]
+    if key in DOCUMENT_SITE_CONFIGS:
+        return DOCUMENT_SITE_CONFIGS[key]
+    source = county_site_configs.find_source(key)
+    return source["config"] if source else None
+
+
+"""
+Description: The off_cycle_until date of a site when it is still in the
+    future, else None.
+Param[in] key:    Scraper site key
+Param[in] today:  ISO date string to compare against (default: today)
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def off_cycle_until(key: str, today: str = None):
+    from datetime import date
+    config = site_config(key) or {}
+    until = config.get("off_cycle_until")
+    today = today or date.today().isoformat()
+    return until if until and today < until else None

@@ -20,6 +20,10 @@ Description: The news outlets the all-states run scrapes for candidate
       scope       "local" (a city/region), "state" (statewide), "national"
       states      Postal codes the outlet covers (empty for national)
       kind        "newspaper", "public_media", "nonprofit", "broadcast", "wire"
+      disabled    A reason string when the outlet refuses automated readers
+                  (robots.txt disallows its feeds, or it answers 403 to
+                  every feed request). Disabled outlets are skipped by the
+                  run and the check; nothing is fetched from them.
       verified    True once a feed URL has been seen working
                   (./check_states.sh --news-only reports which work)
 
@@ -42,6 +46,36 @@ def _sn(key, name, domain, state, feeds=None):
 def _local(key, name, domain, states, scope="local", kind="newspaper", feeds=None):
     return key, {"name": name, "homepage": f"https://{domain}/", "feeds": feeds or [],
                  "scope": scope, "states": list(states), "kind": kind}
+
+
+def blox_feed(domain: str) -> str:
+    """The all-articles RSS feed of a TownNews BLOX site (most Lee Enterprises
+    papers). Their homepages advertise a "#topstory" feed instead, which is
+    usually empty; this one lists the newest 50 articles."""
+    return f"https://{domain}/search/?f=rss&t=article&l=50&s=start_time&sd=desc"
+
+
+# Outlets that refuse automated readers. Seen in the Dec 2026 state check:
+# robots.txt disallows their feeds and the feed URL answers 403.
+_DISABLED = {
+    "fl_orlandosentinel": "robots.txt disallows feeds; /feed/ answers 403 (Tribune Publishing)",
+    "md_baltimoresun": "robots.txt disallows feeds; /feed/ answers 403",
+    "il_chicagotribune": "robots.txt disallows feeds; /feed/ answers 403 (Tribune Publishing)",
+    "va_pilot": "robots.txt disallows feeds; /feed/ answers 403 (Tribune Publishing)",
+    "mn_pioneerpress": "robots.txt disallows feeds; /feed/ answers 403 (MediaNews Group)",
+    "co_denverpost": "robots.txt disallows feeds; /feed/ answers 403 (MediaNews Group)",
+    "sc_postandcourier": "robots.txt disallows its RSS search feed",
+    "ap": "every feed and sitemap answers 403; AP offers its content through licensed APIs",
+}
+
+# BLOX sites: use the all-articles feed rather than the advertised top-story one.
+_BLOX = {
+    "mt_billingsgazette": "billingsgazette.com", "nm_santafenewmexican": "www.santafenewmexican.com",
+    "ok_tulsaworld": "tulsaworld.com", "sd_rapidcityjournal": "rapidcityjournal.com",
+    "va_richmondtimes": "richmond.com", "nd_bismarcktribune": "bismarcktribune.com",
+    "wy_casperstartribune": "trib.com", "la_theadvocate": "www.theadvocate.com",
+    "mo_postdispatch": "www.stltoday.com", "ne_omaha": "omaha.com",
+}
 
 
 _STATE_OUTLETS = [
@@ -258,8 +292,19 @@ for _key, _entry in _LOCAL_OUTLETS + _STATE_OUTLETS:
     NEWS_OUTLETS[_key] = _entry
 for _key, _entry in _NATIONAL_OUTLETS:
     NEWS_OUTLETS[_key] = {**_entry, "scope": "national", "states": []}
+for _key, _domain in _BLOX.items():
+    NEWS_OUTLETS[_key]["feeds"] = [blox_feed(_domain)]
+for _key, _reason in _DISABLED.items():
+    NEWS_OUTLETS[_key]["disabled"] = _reason
 for _entry in NEWS_OUTLETS.values():
     _entry.setdefault("verified", False)
+    _entry.setdefault("disabled", None)
+
+# Paths tried, in order, when an outlet has no configured feed and its homepage
+# advertises none (or refuses the request). Common CMS defaults: WordPress,
+# Grove, Arc XP, BLOX, generic.
+COMMON_FEED_PATHS = ("/feed/", "/rss", "/rss.xml", "/index.rss", "/feed.xml", "/arc/outboundfeeds/rss/",
+                     "/search/?f=rss&t=article&l=50&s=start_time&sd=desc")
 
 SCOPE_ORDER = {"local": 0, "state": 1, "national": 2}
 
@@ -269,14 +314,17 @@ Description: The outlets to scrape for a set of states, local first, then
     statewide, then national (sitePolicy.md's priority order).
 Param[in] states:           Postal codes; None = every outlet
 Param[in] include_national: Add the national outlets
+Param[in] include_disabled: Also list outlets marked disabled
 Param[out] keys:            Outlet keys in priority order
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
-def outlets_for_states(states=None, include_national: bool = True) -> list:
+def outlets_for_states(states=None, include_national: bool = True, include_disabled: bool = False) -> list:
     wanted = {s.upper() for s in states} if states else None
     keys = []
     for key, entry in NEWS_OUTLETS.items():
+        if entry.get("disabled") and not include_disabled:
+            continue
         if entry["scope"] == "national":
             if include_national:
                 keys.append(key)

@@ -91,8 +91,9 @@ class TestUrlSets:
     def test_south_dakota_points_at_the_general_election(self):
         assert esc.ELECTION_SITE_CONFIGS["sd"]["start_urls"] == ["https://vip.sdsos.gov/candidatelist.aspx?eid=774"]
 
-    def test_florida_uses_the_general_election_id(self):
-        assert esc.ELECTION_SITE_CONFIGS["fl"]["start_urls"][0].endswith("elecid=20261103-GEN")
+    def test_florida_uses_the_next_general_election_id(self):
+        # Florida lists candidates as soon as they open a campaign account.
+        assert esc.ELECTION_SITE_CONFIGS["fl"]["start_urls"][0].endswith("elecid=20281107-GEN")
 
     def test_oklahoma_url_covers_all_counties(self):
         assert esc.ELECTION_SITE_CONFIGS["ok"]["start_urls"][0].endswith("/99/all")

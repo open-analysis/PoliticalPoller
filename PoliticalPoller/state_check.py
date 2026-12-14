@@ -66,12 +66,19 @@ from parsel import Selector
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from election_site_configs import ELECTION_SITE_CONFIGS, get_election_site_config  # noqa: E402
 import county_site_configs  # noqa: E402
-from election_table_parsers import parse_table  # noqa: E402
+from election_table_parsers import follow_link_urls, has_candidate_header, parse_table  # noqa: E402
 import state_registry  # noqa: E402
 
 DEFAULT_REPORT_DIR = os.path.join("data", "state_check")
 STATUS_ORDER = ("OK", "PARTIAL", "EMPTY", "NO_TABLES", "BLOCKED", "HTTP_ERROR", "ROBOTS", "NOT_CONFIGURED")
-_BLOCK_RE = re.compile(r"captcha|radware|incident id|access denied|unusual traffic|cf-chl|attention required", re.I)
+# Statuses that are a correct answer, not a failure: nobody has filed yet,
+# the site is between election cycles, an index page whose links were followed.
+SUCCESS_STATUSES = ("OK", "NONE_FILED", "OFF_CYCLE", "INDEX")
+# "Request Rejected" is the F5 web-application-firewall page (Delaware, New Mexico).
+_BLOCK_RE = re.compile(r"captcha|radware|incident id|access denied|unusual traffic|cf-chl|attention required|"
+                       r"request rejected|the requested url was rejected", re.I)
+# HTTP answers that usually mean "not from a script" rather than "not here".
+_BOT_HTTP_STATUSES = (401, 403, 406, 429, 503)
 _ELECTION_PARAM_RE = re.compile(r"[?&](e|eid|elecid|electionid|election|id)=([^&#]+)", re.I)
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 _DATE_RES = (
@@ -108,14 +115,15 @@ class Fetcher:
     Param[in] delay:    Seconds between requests to one host
     Param[in] timeout:  Per-request timeout in seconds
     Param[in] obey_robots:  Check robots.txt before each URL
+    Param[in] retries:  Retries after an HTTP 429/503 (honouring Retry-After, max 60 s)
     """
-    def __init__(self, delay: float = 2.0, timeout: int = 30, obey_robots: bool = True):
+    def __init__(self, delay: float = 2.0, timeout: int = 30, obey_robots: bool = True, retries: int = 2):
         import requests
         self.session = requests.Session()
         self.user_agent = _user_agent()
         self.session.headers.update({"User-Agent": self.user_agent,
                                      "Accept": "text/html,application/xhtml+xml,*/*"})
-        self.delay, self.timeout, self.obey_robots = delay, timeout, obey_robots
+        self.delay, self.timeout, self.obey_robots, self.retries = delay, timeout, obey_robots, retries
         self._robots, self._last = {}, {}
 
     def allowed(self, url: str) -> bool:
@@ -149,6 +157,14 @@ class Fetcher:
             time.sleep(wait)
         try:
             resp = self.session.get(url, timeout=self.timeout)
+            for _ in range(self.retries):
+                if resp.status_code not in (429, 503):
+                    break
+                # Rate limited: wait as asked (capped), then try once more.
+                retry_after = resp.headers.get("Retry-After", "")
+                wait_s = min(float(retry_after), 60.0) if retry_after.replace(".", "", 1).isdigit() else 15.0
+                time.sleep(wait_s)
+                resp = self.session.get(url, timeout=self.timeout)
             self._last[host] = time.time()
             return {"status": resp.status_code, "url": resp.url, "text": resp.text,
                     "content": resp.content, "content_type": resp.headers.get("Content-Type", ""),
@@ -380,6 +396,11 @@ def check_page(config: dict, fetched: dict, today: date) -> dict:
         page["status"] = "OK"
     elif block_re.search(html[:20000]):
         page["status"] = "BLOCKED"
+    elif (config.get("table_parser") == "header_table"
+          and has_candidate_header(selector, config.get("table_parser_config", {}))):
+        # The candidate table is there with its headers but has no rows:
+        # nobody has filed for this list yet. A real answer, not a failure.
+        page["status"] = "NONE_FILED"
     elif not tables:
         page["status"] = "NO_TABLES"
     else:
@@ -396,10 +417,10 @@ Owner: @open-analysis
 LLM: claude-opus-5.5
 """
 def summarize_pages(pages: list):
-    statuses = [p["status"] for p in pages]
-    if statuses and all(s == "OK" for s in statuses):
-        status = "OK"
-    elif "OK" in statuses:
+    statuses = [p["status"] for p in pages if p["status"] != "INDEX"]
+    if statuses and all(st in SUCCESS_STATUSES for st in statuses):
+        status = "OK" if "OK" in statuses else ("OFF_CYCLE" if "OFF_CYCLE" in statuses else "NONE_FILED")
+    elif any(st in SUCCESS_STATUSES for st in statuses):
         status = "PARTIAL"
     else:
         for candidate in STATUS_ORDER[2:]:
@@ -419,7 +440,15 @@ def summarize_pages(pages: list):
     if count("ROBOTS"):
         problems.append(f"{count('ROBOTS')} URL(s) are disallowed by robots.txt; the spider will skip them.")
     if count("BLOCKED"):
-        problems.append("Bot protection / CAPTCHA page. Set requires_browser=True and run once with --headed.")
+        problems.append("Bot protection / CAPTCHA / firewall page. Re-run with --browser-fallback; if that parses, "
+                        "set requires_browser=True (run once with --headed if it asks for a CAPTCHA).")
+    bot_http = [p for p in pages if p["status"] == "HTTP_ERROR" and p.get("http_status") in _BOT_HTTP_STATUSES]
+    if bot_http:
+        problems.append(f"{len(bot_http)} URL(s) answered HTTP {bot_http[0]['http_status']}, which usually means the "
+                        "site refuses scripts rather than that the page is gone. Re-run with --browser-fallback.")
+    if count("NONE_FILED"):
+        problems.append(f"{count('NONE_FILED')} list(s) have the candidate table but nobody has filed yet "
+                        "(normal early in a filing period; not a failure).")
     if count("NO_TABLES"):
         problems.append(f"{count('NO_TABLES')} page(s) had no <table>: JavaScript-rendered or a form post. "
                         "Re-run with --browser-fallback; if that parses, set requires_browser=True.")
@@ -464,11 +493,30 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
     today = today or date.today()
     browser_fetch_fn = browser_fetch_fn or browser_fetch
     config = get_election_site_config(site)  # also resolves county sub-sites ("tx_harris")
-    urls = list(config["start_urls"])[: max_urls or None]
+    urls = list(config["start_urls"])
     ready = config.get("ready_selector", "table")
+    chosen = None
+    pre_fetched = {}
+    if config.get("election_select") and urls and not config.get("requires_browser"):
+        import election_select
+        first = fetcher.fetch(urls[0])
+        if first.get("text"):
+            urls, chosen = election_select.choose_urls(Selector(text=first["text"]), urls,
+                                                       config["election_select"], today)
+            if urls[0] == config["start_urls"][0]:
+                pre_fetched[urls[0]] = first
+    urls = urls[: max_urls or None]
     pages = []
-    for i, url in enumerate(urls):
-        if config.get("requires_browser"):
+    queue = list(urls)
+    followed = set()
+    i = -1
+    while queue:
+        url = queue.pop(0)
+        i += 1
+        if url in pre_fetched:
+            fetched = pre_fetched.pop(url)
+            used_browser = False
+        elif config.get("requires_browser"):
             fetched = browser_fetch_fn(url, headless=headless, ready_selector=ready,
                                        block_markers=config.get("block_markers"))
             used_browser = True
@@ -476,7 +524,17 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
             fetched = fetcher.fetch(url)
             used_browser = False
         page = check_page(config, fetched, today)
-        if browser_fallback and not used_browser and page["status"] in ("NO_TABLES", "BLOCKED"):
+        # Index pages (Virginia): check the lists they link to instead.
+        if config.get("follow_links") and url not in followed and fetched.get("text") and not page["records"]:
+            links = follow_link_urls(Selector(text=fetched["text"]), fetched["url"], config["follow_links"])
+            if links:
+                followed.update(links)
+                queue.extend(links)
+                page["status"] = "INDEX"
+                page["followed_links"] = links
+        needs_browser = (page["status"] in ("NO_TABLES", "BLOCKED", "EMPTY")
+                         or (page["status"] == "HTTP_ERROR" and page["http_status"] in _BOT_HTTP_STATUSES))
+        if browser_fallback and not used_browser and needs_browser:
             browser_fetched = browser_fetch_fn(url, headless=headless, ready_selector=ready,
                                                block_markers=config.get("block_markers"))
             retry = check_page(config, browser_fetched, today)
@@ -496,8 +554,27 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
         pages.append(page)
 
     status, problems = summarize_pages(pages)
+    if config.get("follow_links") and pages and all(p["status"] == "INDEX" for p in pages):
+        status = "NONE_FILED"
+        problems.append("The index page links no candidate lists matching follow_links yet "
+                        "(normal between elections).")
+    elif config.get("follow_links") and pages and pages[0]["status"] not in ("INDEX", "OK") and \
+            pages[0].get("tables") == 0:
+        problems.append("The index page had none of the expected candidate-list links; check follow_links.")
     stale = bool(pages) and all(p["election"] and p["election"]["stale"] for p in pages if p["status"] == "OK") \
         and any(p["status"] == "OK" for p in pages)
+    off_cycle = config.get("off_cycle_until")
+    if off_cycle and today.isoformat() < off_cycle:
+        # Between cycles the site may show a past election, nothing, or an
+        # error page; none of that is a problem until the next cycle opens.
+        if status not in ("OK", "PARTIAL"):
+            problems = [f"Off cycle until {off_cycle} (no election with candidate filing before then); "
+                        f"the page answered {status}, which is ignored until then."] + problems
+            status = "OFF_CYCLE"
+        stale = False
+    if chosen:
+        problems.insert(0, f"Election picked from the page's dropdown: {chosen['text']} "
+                           f"({config['election_select']['param']}={chosen['value']}).")
     if stale:
         options = [o for p in pages for o in p["election_options"]][:10]
         problems.append("The page(s) show an election that is already over, so no NEW candidates will "
@@ -506,6 +583,7 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
                            if options else " (no election choices were found on the page)") + ".")
     return {
         "site": site, "state": config.get("state", ""), "kind": "html", "status": status, "stale": stale,
+        "election_chosen": chosen,
         "records": sum(p["records"] for p in pages), "urls_checked": len(pages),
         "urls_total": len(config["start_urls"]), "problems": problems, "pages": pages,
         "verification": config.get("verification"),
@@ -624,7 +702,8 @@ Param[out] result:  Same keys as check_site(), kind "document"
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
-def check_document_site(site: str, fetcher, today: date = None, save_dir: str = None) -> dict:
+def check_document_site(site: str, fetcher, today: date = None, save_dir: str = None,
+                        browser_fallback: bool = False, headless: bool = True, browser_raw_fn=None) -> dict:
     import document_reader
     today = today or date.today()
     from document_site_configs import get_document_site_config
@@ -640,15 +719,38 @@ def check_document_site(site: str, fetcher, today: date = None, save_dir: str = 
                 "status": "HTTP_ERROR", "records": 0, "with_office": 0, "with_party": 0, "title": "",
                 "tables": 0, "headers_seen": [], "sample": [], "election": None, "election_options": [],
                 "page_size_select": None, "incomplete": None, "error": None}
+        def browser_raw(url):
+            fn = browser_raw_fn
+            if fn is None:
+                from utils import fetch_persistent_browser_raw as fn
+            try:
+                return fn(url, headless=headless, block_markers=merged.get("block_markers"))
+            except Exception as e:
+                return {"status": None, "url": url, "text": "", "content": b"", "content_type": "",
+                        "error": f"browser: {e}", "robots_blocked": False}
+
+        fetch = browser_raw if merged.get("requires_browser") else fetcher.fetch
         try:
-            located = document_reader.locate_document(merged, fetcher.fetch)
+            located = document_reader.locate_document(merged, fetch)
         except Exception as e:
-            page["error"] = f"could not find the document: {e}"
-            pages.append(page)
-            continue
+            located = None
+            # Sites that refuse scripts (HTTP 403) often serve a real browser.
+            if browser_fallback and not merged.get("requires_browser") and \
+                    any(f"HTTP {code}" in str(e) for code in _BOT_HTTP_STATUSES):
+                try:
+                    located = document_reader.locate_document(merged, browser_raw)
+                    page["via_browser_fallback"] = True
+                except Exception as e2:
+                    e = e2
+            if located is None:
+                page["error"] = f"could not find the document: {e}"
+                pages.append(page)
+                continue
         fetched = located["fetched"]
         page.update(url=located["url"], http_status=fetched["status"], title=located.get("link_text", ""),
                     election_options=located.get("choices", []), error=fetched.get("error"))
+        if page.get("via_browser_fallback") and page["http_status"] and page["http_status"] < 400:
+            page["error"] = "loaded only in the browser: set requires_browser=True in document_site_configs.py"
         if fetched.get("robots_blocked"):
             page["status"] = "ROBOTS"
         elif fetched["status"] is None or fetched["status"] >= 400:
@@ -677,6 +779,13 @@ def check_document_site(site: str, fetcher, today: date = None, save_dir: str = 
     result["records"] = sum(p["records"] for p in pages)
     result["stale"] = result["records"] > 0 and bool(labels) and all(
         year_label_is_past(label, [int(y) for y in _YEAR_RE.findall(label)], today) for label in labels)
+    off_cycle = config.get("off_cycle_until")
+    if off_cycle and today.isoformat() < off_cycle:
+        if result["status"] not in ("OK", "PARTIAL"):
+            result["problems"].insert(0, f"Off cycle until {off_cycle}; the {result['status']} answer is "
+                                         "ignored until then.")
+            result["status"] = "OFF_CYCLE"
+        result["stale"] = False
     if result["stale"]:
         result["problems"].append("The newest document found is for a past year; the next election's list "
                                   "may not be posted yet.")
@@ -702,39 +811,53 @@ def check_outlet(key: str, fetcher, max_age_days: int = 30) -> dict:
     from scrapy.http import HtmlResponse, Request, TextResponse
     from PoliticalPoller.spiders.news_spider import NewsSpider
     import news_outlets
-    spider = NewsSpider(site=key, max_age_days=max_age_days)
     outlet = news_outlets.NEWS_OUTLETS[key]
     result = {"site": key, "state": outlet["name"], "kind": "news", "status": "EMPTY", "records": 0,
               "feeds": [], "problems": [], "stale": False, "urls_checked": 0, "urls_total": 0}
+    if outlet.get("disabled"):
+        result["status"] = "DISABLED"
+        result["problems"].append(f"Disabled: {outlet['disabled']}. Nothing fetched.")
+        return result
+    spider = NewsSpider(site=key, max_age_days=max_age_days)
+    everything = NewsSpider(site=key, max_age_days=100000)  # to tell "old entries" from "no entries"
 
     def response_for(fetched, cls=TextResponse):
         return cls(url=fetched["url"], body=fetched["content"] or b"", encoding="utf-8",
                    request=Request(fetched["url"]))
 
-    queue = list(spider.feeds)
+    queue, discovered = list(spider.feeds), bool(spider.feeds)
     if not queue:
         home = fetcher.fetch(spider.homepage)
         if home["status"] and home["status"] < 400:
-            queue += [r.url for r in spider.discover_feeds(response_for(home, HtmlResponse))]
+            queue += [r.url for r in spider.discover_feeds(response_for(home, HtmlResponse))
+                      if r.callback == spider.parse_feed and "/robots.txt" not in r.url]
+        else:
+            queue += [r.url for r in spider.probe_common_paths()]
         robots_url = "{0.scheme}://{0.netloc}/robots.txt".format(urlparse(spider.homepage))
         robots = fetcher.fetch(robots_url)
         if robots["status"] == 200:
             queue += [r.url for r in spider.discover_sitemaps(response_for(robots))]
-        if not queue:
-            result["status"] = "HTTP_ERROR" if not home["status"] or home["status"] >= 400 else "EMPTY"
-            result["problems"].append("No feed configured and none discovered (homepage <link rel=alternate> "
-                                      "or a news sitemap in robots.txt). Add one under 'feeds' in news_outlets.py.")
-            return result
-    statuses, followed = [], 0
+    statuses, followed, seen = [], 0, set()
     while queue:
         url = queue.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
         fetched = fetcher.fetch(url)
-        entry = {"url": url, "status": fetched["status"], "entries": 0, "error": fetched.get("error")}
+        entry = {"url": url, "status": fetched["status"], "entries": 0, "all_entries": 0, "newest": None,
+                 "error": fetched.get("error")}
         if fetched.get("robots_blocked"):
             statuses.append("ROBOTS")
         elif not fetched["status"] or fetched["status"] >= 400:
             statuses.append("HTTP_ERROR")
         else:
+            body = (fetched["content"] or b"")[:3000].lower()
+            if not any(tag in body for tag in (b"<rss", b"<feed", b"<urlset", b"<sitemapindex", b"<rdf")):
+                entry["error"] = ("not a feed: the response is " + ("an HTML page (possibly a bot check)"
+                                  if b"<html" in body or b"<!doctype" in body else "not RSS/Atom/sitemap XML"))
+                statuses.append("EMPTY")
+                result["feeds"].append(entry)
+                continue
             for out in spider.parse_feed(response_for(fetched)):
                 if isinstance(out, Request):
                     if followed < spider.max_sitemaps:
@@ -742,15 +865,34 @@ def check_outlet(key: str, fetcher, max_age_days: int = 30) -> dict:
                         followed += 1
                 else:
                     entry["entries"] += 1
+            dates = []
+            for out in everything.parse_feed(response_for(fetched)):
+                if not isinstance(out, Request):
+                    entry["all_entries"] += 1
+                    if out.get("published_date"):
+                        dates.append(str(out["published_date"]))
+            entry["newest"] = max(dates) if dates else None
             statuses.append("OK" if entry["entries"] else "EMPTY")
         result["feeds"].append(entry)
+    # Probed paths that weren't feeds are noise; keep them only when nothing worked.
+    if not discovered and "OK" in statuses:
+        result["feeds"] = [f for f in result["feeds"] if f["entries"] or f["all_entries"]]
     result["records"] = sum(f["entries"] for f in result["feeds"])
     result["urls_checked"] = result["urls_total"] = len(result["feeds"])
     result["status"] = "OK" if "OK" in statuses else next(
-        (s for s in ("ROBOTS", "HTTP_ERROR") if s in statuses), "EMPTY")
+        (st for st in ("ROBOTS", "HTTP_ERROR") if st in statuses), "EMPTY")
     for f in result["feeds"]:
-        if f["entries"] == 0:
-            result["problems"].append(f"{f['url']}: {f['error'] or 'no entries in the last ' + str(max_age_days) + ' days'}")
+        if f["entries"]:
+            continue
+        if f["all_entries"]:
+            why = (f"{f['all_entries']} entries, none in the last {max_age_days} days"
+                   + (f" (newest dated {f['newest'][:10]})" if f["newest"] else " (entries carry no dates)"))
+        else:
+            why = f["error"] or "no entries"
+        result["problems"].append(f"{f['url']}: {why}")
+    if result["status"] != "OK":
+        result["problems"].append("No working feed. Find the outlet's RSS feed and add it under 'feeds' in "
+                                  "news_outlets.py, or mark the outlet disabled if it refuses automated readers.")
     return result
 
 
@@ -785,7 +927,8 @@ def check_county_state(state_key: str, fetcher, today: date = None, max_urls: in
                 r = check_site(source["key"], fetcher, today=today, max_urls=max_urls,
                                browser_fallback=browser_fallback, headless=headless, save_dir=save_dir)
             else:
-                r = check_document_site(source["key"], fetcher, today=today, save_dir=save_dir)
+                r = check_document_site(source["key"], fetcher, today=today, save_dir=save_dir,
+                                        browser_fallback=browser_fallback, headless=headless)
         except Exception as e:
             r = {"status": "HTTP_ERROR", "records": 0, "stale": False, "pages": [],
                  "problems": [f"check crashed: {e!r}"]}
@@ -805,9 +948,9 @@ def check_county_state(state_key: str, fetcher, today: date = None, max_urls: in
     statuses = [r["status"] for _, r in results]
     if not results:
         status = "NOT_CONFIGURED"
-    elif all(st == "OK" for st in statuses):
-        status = "OK"
-    elif "OK" in statuses:
+    elif all(st in SUCCESS_STATUSES for st in statuses):
+        status = "OK" if "OK" in statuses else "NONE_FILED"
+    elif any(st in SUCCESS_STATUSES for st in statuses):
         status = "PARTIAL"
     else:
         status = next((st for st in STATUS_ORDER[2:] if st in statuses), "EMPTY")
@@ -946,7 +1089,8 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
         _print_row(r)
     for site in docs:
         try:
-            r = check_document_site(site, fetcher, today=today, save_dir=save_dir)
+            r = check_document_site(site, fetcher, today=today, save_dir=save_dir,
+                                    browser_fallback=args.browser_fallback, headless=not args.headed)
         except Exception as e:
             r = {"site": site, "state": site, "kind": "document",
                  "status": "HTTP_ERROR", "stale": False, "records": 0, "problems": [f"check crashed: {e!r}"],
@@ -982,7 +1126,7 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
     configured = [r for r in results if r["kind"] not in ("landing", "news")]
     if args.news_only:
         configured = results
-    return 0 if all(r["status"] == "OK" for r in configured) else 1
+    return 0 if all(r["status"] in SUCCESS_STATUSES for r in configured) else 1
 
 
 if __name__ == "__main__":

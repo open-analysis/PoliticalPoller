@@ -19,6 +19,10 @@ Description: Configs for states that publish their candidate list as a
       pdf_table_settings  pdfplumber table settings for PDFs without lines
       table_parser_config  election_table_parsers.parse_rows() options
                       (header_aliases, group_rows, name_parts, ...)
+      requires_browser  Fetch the landing page and file in the Playwright
+                      browser (sites that answer 403 to scripts)
+      off_cycle_until "YYYY-MM-DD": no new list expected before then (see
+                      election_site_configs.py)
       verification    "layout_observed" / "links_observed" (the landing page
                       and its links were seen, the file's columns were not) /
                       "url_only" (from the research notes; nothing seen)
@@ -42,6 +46,7 @@ DOCUMENT_SITE_CONFIGS = {
         "table_parser_config": {
             # Maryland splits the name over two columns.
             "name_parts": ["first_name", "last_name"],
+            "ignore_districts": ["State Of Maryland"],
             "header_aliases": {
                 "candidate_name": ["candidate full name"],
                 "first_name": ["candidate first name and middle name", "first name"],
@@ -54,7 +59,10 @@ DOCUMENT_SITE_CONFIGS = {
                 "website": ["website"],
             },
         },
-        "verification": "links_observed",
+        # Parsed fine in the Dec 2026 check (373 statewide + 627 county rows);
+        # nothing new until the 2028 lists are posted.
+        "off_cycle_until": "2028-01-01",
+        "verification": "layout_observed",
         "notes": (
             "The 2026 HTML pages have no <table> (each candidate is a block of labelled fields), "
             "but every page links CSV downloads (seen Dec 2026 for 2026_GG_*). This reads the "
@@ -83,15 +91,23 @@ DOCUMENT_SITE_CONFIGS = {
     },
     "nc": {
         "state": "North Carolina",
-        "landing_url": "https://www.ncsbe.gov/candidates",
-        "link_pattern": r"candidate.*(list|detail).*\.(pdf|csv)$",
-        "prefer": ["by_contest", "general", "csv"],
-        "table_parser_config": {"group_rows": "office"},
+        # ncsbe.gov/candidates builds its links with JavaScript (the Dec 2026
+        # check found none), so the file is fetched directly from the State
+        # Board's public data bucket. One CSV per election year.
+        "document_url": "https://s3.amazonaws.com/dl.ncsbe.gov/Elections/2026/Candidate%20Filing/Candidate_Listing_2026.csv",
+        "table_parser_config": {"header_aliases": {"candidate_name": ["name_on_ballot", "candidate name"],
+                                                   "office": ["contest_name"], "party": ["party_candidate"],
+                                                   "file_date": ["candidacy_dt"]}},
         "verification": "url_only",
-        "notes": "The by-contest (all-county) file includes county contests. Updated daily during filing.",
+        "notes": ("The State Board publishes Candidate_Listing_<year>.csv (all contests, county ones included) "
+                  "under dl.ncsbe.gov/Elections/<year>/Candidate Filing/. The path and column names are from "
+                  "past years, not seen this time. 2027 has municipal elections: switch to the 2027 file once "
+                  "filing opens (July 2027)."),
     },
     "wy": {
         "state": "Wyoming",
+        # This URL answered 404 in the Dec 2026 check: the page has moved. Find
+        # the current candidate-list page on sos.wyo.gov/Elections and put it here.
         "landing_url": "https://sos.wyo.gov/Elections/State/Candidates.aspx",
         "link_pattern": r"Candidates.*\.pdf$",
         "prefer": ["general"],
@@ -111,12 +127,29 @@ DOCUMENT_SITE_CONFIGS = {
     },
     "co": {
         "state": "Colorado",
+        # The landing page links an HTML list ("2026 General Election official
+        # candidate list", generalCandidates.html), read as a document of kind
+        # "html". Next state-run election with candidates: the 2028 primary.
+        "off_cycle_until": "2028-01-01",
         "landing_url": "https://www.sos.state.co.us/pubs/elections/Candidates/CandidateHome.html",
         "link_pattern": r"candidate.*list|\.xlsx?$|\.pdf$",
         "prefer": ["general", "official"],
         "table_parser_config": {"group_rows": "office"},
         "verification": "url_only",
         "notes": "The official candidate list per cycle. County races are with county clerks.",
+    },
+    "ne": {
+        "state": "Nebraska",
+        # Found by the Dec 2026 state check on sos.nebraska.gov/elections:
+        # ".../elections/2026/Final_Statewide_General_Candidate_Filing_List_9.11.26.pdf".
+        "landing_url": "https://sos.nebraska.gov/elections",
+        "link_pattern": r"Candidate_Filing_List.*\.pdf$",
+        "prefer": ["final", "general"],
+        "table_parser_config": {"group_rows": "office"},
+        "off_cycle_until": "2028-01-01",
+        "verification": "links_observed",
+        "notes": ("Statewide filing lists as dated PDFs (newest date in the file name wins). The PDF's "
+                  "columns have not been read; run ./check_states.sh ne."),
     },
     "nh": {
         "state": "New Hampshire",

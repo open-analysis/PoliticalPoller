@@ -23,6 +23,7 @@ import scrapy
 
 from PoliticalPoller.items import ElectionCandidateItem
 from PoliticalPoller.election_site_configs import get_election_site_config
+from PoliticalPoller.election_table_parsers import follow_link_urls
 from PoliticalPoller.election_table_parsers import build_candidate_records, parse_table
 
 
@@ -87,6 +88,46 @@ class ElectionSpider(scrapy.Spider):
         self.page_size = config.get("page_size")
         self.postback_paging = config.get("postback_paging")
         self.follow_links = config.get("follow_links")
+        self.election_select = config.get("election_select")
+
+    """
+    Description: Scrapy 2.13+ entry point. With an election_select config,
+        the first start URL is fetched once to read its election dropdown,
+        and every start URL is then rewritten to the next upcoming election
+        (election_select.py). Otherwise the start URLs are crawled as they are.
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    async def start(self):
+        if self.election_select and self.start_urls:
+            yield scrapy.Request(self.start_urls[0], callback=self.choose_election, dont_filter=True)
+            return
+        for url in self.start_urls:
+            yield scrapy.Request(url, dont_filter=True)
+
+    """
+    Description: Callback for the election_select probe: picks the election,
+        then crawls every (rewritten) start URL. The probed page is parsed
+        directly when it already shows the chosen election.
+    Param[in] response:  The first start URL's Response
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def choose_election(self, response):
+        from datetime import date
+        from PoliticalPoller.election_select import choose_urls
+        urls, chosen = choose_urls(response, self.start_urls, self.election_select, date.today())
+        if chosen:
+            self.logger.info("%s: scraping election %r (%s=%s)", self.site, chosen["text"],
+                             self.election_select["param"], chosen["value"])
+        else:
+            self.logger.warning("%s: no dated election found in the dropdown; using the configured URLs",
+                                self.site)
+        for i, url in enumerate(urls):
+            if url == response.url or (i == 0 and url == self.start_urls[0]):
+                yield from self.parse(response)
+            else:
+                yield scrapy.Request(url, callback=self.parse, dont_filter=True)
 
     """
     Description: Scrapy's callback for each start_url response; parses
@@ -144,19 +185,7 @@ class ElectionSpider(scrapy.Spider):
     LLM: claude-opus-5.5
     """
     def _follow_requests(self, response):
-        pattern = re.compile(self.follow_links["pattern"], re.I)
-        exclude = re.compile(self.follow_links["exclude"], re.I) if self.follow_links.get("exclude") else None
-        text_pattern = (re.compile(self.follow_links["text_pattern"], re.I)
-                        if self.follow_links.get("text_pattern") else None)
-        seen = set()
-        for a in response.css("a[href]"):
-            url = response.urljoin(a.attrib["href"])
-            text = " ".join(" ".join(a.css("::text").getall()).split())
-            if url in seen or not pattern.search(url) or (exclude and exclude.search(url)):
-                continue
-            if text_pattern and not text_pattern.search(text):
-                continue
-            seen.add(url)
+        for url in follow_link_urls(response, response.url, self.follow_links):
             yield scrapy.Request(url, callback=self.parse, meta={"followed": True})
 
     """
