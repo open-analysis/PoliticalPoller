@@ -25,6 +25,8 @@ Description: One argparse command line for every PoliticalPoller task
       probe         check one site config against one page
       check-links   check / fix candidates' website links
       review        list or dismiss candidate review flags
+      manual-import read hand-saved download files (Minnesota) into the store;
+                    prints the manual download steps when files are missing
       compress      gzip old raw output in data/
 
     Relative output paths are resolved against PP_CALLER_CWD (set by the
@@ -158,6 +160,34 @@ def cmd_counties(args) -> int:
     return 0
 
 
+def cmd_manual_import(args) -> int:
+    import candidate_store
+    from election_site_configs import get_election_site_config
+    from spider_runner import manual_download_dir, run_browser_downloads
+    config = get_election_site_config(args.site)
+    if not config.get("browser_downloads"):
+        print(f"{args.site!r} has no download-only files (browser_downloads); nothing to import.", file=sys.stderr)
+        return 2
+    folder = manual_download_dir(args.site, args.store_dir)
+    try:
+        records = run_browser_downloads(args.site, config, store_dir=args.store_dir, manual_only=True)
+    except FileNotFoundError as e:
+        from utils import manual_download_instructions
+        print(manual_download_instructions(args.site, config["start_urls"][0], config["browser_downloads"], folder))
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"Read {len(records)} candidate row(s) from {os.path.abspath(folder)}")
+    if args.dry_run:
+        for r in records[:10]:
+            print(f"  {r['candidate_name']} -- {r['office']} ({r['party'] or 'no party'})")
+        return 0 if records else 1
+    summary = candidate_store.upsert_candidates(args.site, records, store_dir=args.store_dir)
+    print(f"Synced {args.site!r}: {len(summary['new_candidates'])} new candidates, "
+          f"{len(summary['new_offices'])} new offices, {len(summary['updated_offices'])} updated, "
+          f"{summary['unchanged']} unchanged.")
+    return 0 if records else 1
+
+
 def cmd_review(args) -> int:
     import candidate_store
     if args.dismiss:
@@ -224,6 +254,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--delay", type=float, default=2.0)
     p.add_argument("--store-dir", default="data")
     p.set_defaults(func=cmd_counties)
+
+    p = sub.add_parser("manual-import", help="read hand-saved download files (e.g. Minnesota's) into the store")
+    p.add_argument("site", help="site key, e.g. mn")
+    p.add_argument("--dry-run", action="store_true", help="parse and show a sample; don't save")
+    p.add_argument("--store-dir", default="data")
+    p.set_defaults(func=cmd_manual_import)
 
     p = sub.add_parser("find", help="look up a candidate by name")
     p.add_argument("-n", "--name", required=True)

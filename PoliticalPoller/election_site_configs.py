@@ -51,8 +51,12 @@ LLM: claude-sonnet-5
 #                 count its between-cycles answers as failures and the
 #                 all-states run skips it until then.
 #   browser_downloads (optional, with requires_browser) list of {"name",
-#                 "click": CSS of a download link, "parser": parse_delimited()
+#                 "click": CSS of a download link, "label": the link's text
+#                 (for the manual instructions), "parser": parse_delimited()
 #                 config}: the list comes as files behind postback links (MN).
+#                 When the automatic download gets stuck, a headed run prints
+#                 manual steps and picks up files saved by hand in
+#                 data/manual_downloads/<site>/<name>.txt.
 #   block_markers (optional) case-insensitive substrings that mark this site's
 #                 bot-protection page (default "captcha", "radware").
 #   postback_paging  (optional) {} or {"pager_selector": CSS, "max_pages": N};
@@ -121,6 +125,7 @@ ELECTION_SITE_CONFIGS = {
             {
                 "name": "federal_state_county",
                 "click": "#ctl00_ContentPlaceHolder1_lbStateMediaFile",
+                "label": "Candidate Filings - Federal, State, and County Offices",
                 # 1 Office ID; 2 Candidate Name; 3 Office ID; 4 Office Title; 5 County ID
                 # (88 = statewide or multi-county); 6 Party Abbreviation; 7-10 residence;
                 # 11-14 campaign address; 15 phone; 16 website; 17 email; 18-20 running mate.
@@ -132,6 +137,7 @@ ELECTION_SITE_CONFIGS = {
             {
                 "name": "local",
                 "click": "#ctl00_ContentPlaceHolder1_lbLocalMediaFile",
+                "label": "Candidate Filings - Local Offices (Municipal, School District, and Hospital District)",
                 # 1 Office Code; 2 Candidate Name; 3 Office ID; 4 Office Title; 5 County ID;
                 # 6 MCD FIPS; 7 School District Number; 8 Party (always NP); 9-16 addresses;
                 # 17 phone; 18 website; 19 email.

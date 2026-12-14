@@ -657,7 +657,11 @@ Param[in] user_data_dir, headless, ready_selector, block_markers,
     settle_seconds, manual_wait_seconds:  As fetch_soup_persistent_browser;
     ready_selector should be something only the real page has (a download
     link), never just "table"
-Param[in] download_timeout:  Seconds to wait for each download to start
+Param[in] download_timeout:  Seconds of automatic attempts per file before
+    falling back to the manual process
+Param[in] manual_dir:  Folder for files saved by hand (see
+    manual_download_instructions); None = no manual fallback
+Param[in] site_name:   Shown in the manual instructions
 Param[out] files:     {name: {"content": bytes, "filename": suggested name}}
 Owner: @open-analysis
 LLM: claude-opus-5.5
@@ -672,6 +676,8 @@ def fetch_downloads_persistent_browser(
     settle_seconds: int = 20,
     manual_wait_seconds: int = 600,
     download_timeout: int = 120,
+    manual_dir: str = None,
+    site_name: str = "",
 ) -> dict:
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(user_data_dir, headless=headless, accept_downloads=True,
@@ -680,16 +686,23 @@ def fetch_downloads_persistent_browser(
             Stealth().apply_stealth_sync(context)
             page = context.pages[0] if context.pages else context.new_page()
             _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds, manual_wait_seconds)
+            _pause_for_page(page, 2)   # let the form finish loading before clicking
             files = {}
             start_url = page.url
+            run_started = time.time()
             for item in downloads:
                 # A capture navigates away from the form; come back for the next link.
                 if not page.query_selector(item["click"]):
                     _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds,
                                 manual_wait_seconds)
-                files[item["name"]] = _capture_file(page, context, item["click"], download_timeout, start_url,
-                                                    headless=headless, block_markers=block_markers,
-                                                    manual_wait_seconds=manual_wait_seconds)
+                    _pause_for_page(page, 2)
+                files[item["name"]] = _capture_file(
+                    page, context, item["click"], download_timeout, start_url, headless=headless,
+                    block_markers=block_markers, manual_wait_seconds=manual_wait_seconds,
+                    manual_path=os.path.join(manual_dir, f"{item['name']}.txt") if manual_dir else None,
+                    manual_help=manual_download_instructions(site_name or urlparse(url).hostname, url, downloads,
+                                                             manual_dir) if manual_dir else None,
+                    manual_since=run_started)
             return files
         except BrowserFetchError:
             raise
@@ -732,7 +745,8 @@ Owner: @open-analysis
 LLM: claude-opus-5.5
 """
 def _capture_file(page, context, selector: str, timeout: int, form_url: str, headless: bool = True,
-                  block_markers=None, manual_wait_seconds: int = 600) -> dict:
+                  block_markers=None, manual_wait_seconds: int = 600, manual_path: str = None,
+                  manual_help: str = None, manual_since: float = None) -> dict:
     downloads, responses = [], []
 
     def on_download(download):
@@ -765,7 +779,9 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str, hea
         waited, blocked_for = 0.0, 0.0
         tried_urls, clicked_on = set(), set()
         announced = None
-        while waited <= timeout:
+        manual_started = None   # seconds into the wait when the manual instructions were printed
+        seen_sizes = {}
+        while True:   # ends by returning a file or by the breaks below
             if downloads:
                 d = downloads[0]
                 with open(d.path(), "rb") as f:
@@ -789,6 +805,7 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str, hea
                 if shown.url != announced:
                     announced = shown.url
                     print(f"  waiting for the file on {shown.url}", flush=True)
+                    _pause_for_page(shown, 3)   # a viewer page may still be filling in its text
                 text = _page_text(shown)
                 if _looks_like_delimited(text):
                     return {"content": text.encode("utf-8"), "filename": urlparse(shown.url).path.rsplit("/", 1)[-1],
@@ -826,18 +843,39 @@ def _capture_file(page, context, selector: str, timeout: int, form_url: str, hea
                             button.click()
                         except Exception:
                             pass
+            # A file saved by hand (the manual process) wins as soon as it is complete.
+            manual = _read_manual_file(manual_path, manual_since, seen_sizes)
+            if manual is not None:
+                print(f"  got {manual_path} -- thanks, continuing.", flush=True)
+                return {"content": manual, "filename": os.path.basename(manual_path), "via": "manual file"}
             if blocked and not headless:
                 # Time spent solving a CAPTCHA doesn't count against the file wait.
                 blocked_for += 0.5
                 if blocked_for > manual_wait_seconds:
                     break
+            elif manual_started is not None:
+                if waited - manual_started > manual_wait_seconds:
+                    break
+                waited += 0.5
             else:
                 waited += 0.5
+                if waited > timeout and manual_help and not headless:
+                    # Automatic attempts are used up: hand over to a human, keep the window open.
+                    manual_started = waited
+                    print(manual_help, flush=True)
+                    print(f"  (watching for {manual_path}; waiting up to {manual_wait_seconds // 60} min)",
+                          flush=True)
+                    continue
+                if waited > timeout:
+                    break
             time.sleep(0.5)
         last = new_pages[-1] if new_pages else page
+        if manual_help and headless:
+            print(manual_help, flush=True)
         raise BrowserFetchError(
             f"Clicking {selector!r} delivered no file within {timeout}s (the browser ended on {last.url}"
-            + (" in a new tab" if new_pages else "") + "). The page it showed is saved with the check report.",
+            + (" in a new tab" if new_pages else "") + "). The page it showed is saved with the check report."
+            + (" See the manual download steps printed above." if manual_help else ""),
             html=_safe_content(last), url=last.url, title=_page_title(last))
     finally:
         for target, event, handler in ((page, "download", on_download), (context, "response", on_response),
@@ -897,3 +935,130 @@ def _page_text(page) -> str:
         return page.inner_text("body")
     except Exception:
         return ""
+
+
+
+def _pause_for_page(page, seconds: float) -> None:
+    """Lets a page finish loading (load event, then a short pause) before the
+    next step reads or clicks it; clicking too early is what made the
+    Minnesota run look like it was "moving too fast"."""
+    try:
+        page.wait_for_load_state("load", timeout=15000)
+    except Exception:
+        pass
+    time.sleep(seconds)
+
+
+def _read_manual_file(path, since, seen_sizes: dict):
+    """The bytes of a hand-saved file once it exists, is non-empty, was saved
+    after this run started (`since`, so a leftover file from an earlier run
+    isn't taken for this one), and has the same size on two checks in a row
+    (the editor has finished writing it); else None."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        mtime, size = os.path.getmtime(path), os.path.getsize(path)
+    except OSError:
+        return None
+    if size == 0 or (since is not None and mtime < since - 1):
+        return None
+    if seen_sizes.get(path) != size:
+        seen_sizes[path] = size
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+"""
+Description: The step-by-step manual process for getting a site's
+    download-only candidate files by hand, printed when the automatic
+    download gets stuck (Minnesota's CandidateFilingTextView.aspx?
+    download=false page) and written next to the files as HOW_TO.txt.
+Param[in] site:       Site key or name, for the heading
+Param[in] url:        The page with the download links
+Param[in] downloads:  The site's browser_downloads items ("name", "click",
+    optional "label": the link's text on the page)
+Param[in] manual_dir: Where the files go
+Param[out] text:      The instructions
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def manual_download_instructions(site: str, url: str, downloads: list, manual_dir: str) -> str:
+    folder = os.path.abspath(manual_dir)
+    lines = [
+        "",
+        "=" * 78,
+        f"MANUAL DOWNLOAD NEEDED -- {site}",
+        "=" * 78,
+        "The automatic download is stuck. Do these steps by hand; this run keeps the",
+        "browser open and continues by itself as soon as each file is saved.",
+        "",
+        f"1. In the browser window (or any browser), open {url}",
+        "   and complete the CAPTCHA / bot check if one appears.",
+    ]
+    step = 2
+    for item in downloads:
+        label = item.get("label") or item["click"]
+        target = os.path.join(folder, f"{item['name']}.txt")
+        lines += [
+            f"{step}. Under \"Downloadable Text Files\", click: {label}",
+            f"{step + 1}. On the page that opens (e.g. ...TextView.aspx?download=false), get the text out:",
+            "     - if there is a Download / Save button or link, click it and save the file;",
+            "     - otherwise click into the text, press Ctrl+A (Cmd+A on a Mac), then Ctrl+C,",
+            "       and paste it into a new plain-text file (Notepad / TextEdit in plain-text mode);",
+            "     - or use the browser's File > Save Page As... with format \"Text\" / \"Web Page, HTML only\".",
+            f"{step + 2}. Save it as exactly:",
+            f"       {target}",
+            "   then go back to the start page for the next file.",
+        ]
+        step += 3
+    lines += [
+        "",
+        "Lines should look like  value;value;value;...  (semicolon-separated, one candidate per line).",
+        "",
+        "Already have the files, or the browser window closed? Put them in that folder and run:",
+        f"   python3 PoliticalPoller/cli.py manual-import {site}      (merge into the candidate store)",
+        f"   ./check_states.sh {site} --manual-files                  (check them without the browser)",
+        "=" * 78,
+        "",
+    ]
+    text = "\n".join(lines)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "HOW_TO.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
+    return text
+
+
+"""
+Description: Reads a site's hand-saved download files from its manual
+    folder, in the same shape fetch_downloads_persistent_browser() returns,
+    so everything downstream (parsing, the check, the store) is unchanged.
+    A file saved from the viewer page as HTML is reduced to its text.
+Param[in] manual_dir:  The folder (data/manual_downloads/<site>)
+Param[in] downloads:   The site's browser_downloads items
+Param[out] files:      {name: {"content", "filename", "via": "manual file"}};
+    raises FileNotFoundError naming every missing file
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def read_manual_downloads(manual_dir: str, downloads: list) -> dict:
+    files, missing = {}, []
+    for item in downloads:
+        candidates = [os.path.join(manual_dir, f"{item['name']}{ext}") for ext in (".txt", ".html", ".htm")]
+        path = next((c for c in candidates if os.path.exists(c) and os.path.getsize(c) > 0), None)
+        if not path:
+            missing.append(candidates[0])
+            continue
+        with open(path, "rb") as f:
+            content = f.read()
+        head = content[:200].lstrip().lower()
+        if head.startswith((b"<!doctype", b"<html")) or path.endswith((".html", ".htm")):
+            content = _html_text_data(content.decode("utf-8", "replace")).encode("utf-8")
+        files[item["name"]] = {"content": content, "filename": os.path.basename(path), "via": "manual file"}
+    if missing:
+        raise FileNotFoundError("Missing hand-saved file(s): " + ", ".join(missing)
+                                + ". See HOW_TO.txt in that folder for the steps.")
+    return files

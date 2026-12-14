@@ -426,20 +426,27 @@ Owner: @open-analysis
 LLM: claude-opus-5.5
 """
 def check_browser_downloads(site: str, config: dict, today: date, headless: bool = True, save_dir: str = None,
-                            fetch_fn=None) -> dict:
+                            fetch_fn=None, manual_files: bool = False, store_dir: str = "data") -> dict:
     from election_table_parsers import apply_county_scope, parse_delimited
     url = config["start_urls"][0]
     specs = config["browser_downloads"]
-    if not headless:
+    from spider_runner import manual_download_dir
+    manual_dir = manual_download_dir(site, store_dir)
+    items = [{k: d[k] for k in ("name", "click", "label") if k in d} for d in specs]
+    if not headless and not manual_files:
         print(f"  {site}: opening a browser window for {url} -- complete any check or CAPTCHA there; "
-              "it downloads the candidate files and closes by itself.", flush=True)
+              "it downloads the candidate files and closes by itself. If it gets stuck, it prints "
+              "manual steps and waits for you.", flush=True)
     pages, files, error = [], {}, None
     try:
-        if fetch_fn is None:
-            from utils import fetch_downloads_persistent_browser as fetch_fn
-        files = fetch_fn(url, [{"name": d["name"], "click": d["click"]} for d in specs], headless=headless,
-                         ready_selector=config.get("ready_selector", "table"),
-                         block_markers=config.get("block_markers"))
+        if manual_files:
+            from utils import read_manual_downloads
+            files = read_manual_downloads(manual_dir, items)
+        else:
+            if fetch_fn is None:
+                from utils import fetch_downloads_persistent_browser as fetch_fn
+            files = fetch_fn(url, items, headless=headless, ready_selector=config.get("ready_selector", "table"),
+                             block_markers=config.get("block_markers"), manual_dir=manual_dir, site_name=site)
     except Exception as e:
         error = f"browser: {type(e).__name__}: {e}"
         seen = getattr(e, "html", "") or ""
@@ -569,13 +576,13 @@ LLM: claude-opus-5.5
 """
 def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
                browser_fallback: bool = False, headless: bool = True, save_dir: str = None,
-               browser_fetch_fn=None, browser_downloads_fn=None) -> dict:
+               browser_fetch_fn=None, browser_downloads_fn=None, manual_files: bool = False) -> dict:
     today = today or date.today()
     browser_fetch_fn = browser_fetch_fn or browser_fetch
     config = get_election_site_config(site)  # also resolves county sub-sites ("tx_harris")
     if config.get("requires_browser") and config.get("browser_downloads"):
         return check_browser_downloads(site, config, today=today, headless=headless, save_dir=save_dir,
-                                       fetch_fn=browser_downloads_fn)
+                                       fetch_fn=browser_downloads_fn, manual_files=manual_files)
     urls = list(config["start_urls"])
     ready = config.get("ready_selector", "table")
     chosen = None
@@ -1123,6 +1130,9 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
     ap.add_argument("--browser-fallback", action="store_true",
                     help="retry pages with no tables / a block page in the Playwright browser")
     ap.add_argument("--headed", action="store_true", help="show the browser window (CAPTCHAs)")
+    ap.add_argument("--manual-files", action="store_true",
+                    help="download-only sites (mn): check the hand-saved files in data/manual_downloads/<site>/ "
+                         "instead of opening the browser")
     ap.add_argument("--skip-browser-sites", action="store_true",
                     help="skip requires_browser sites (e.g. mn) entirely")
     ap.add_argument("--max-counties", type=int, default=None,
@@ -1166,7 +1176,8 @@ def main(argv=None, fetcher=None, today: date = None) -> int:
     for site in sites:
         try:
             r = check_site(site, fetcher, today=today, max_urls=args.max_urls,
-                           browser_fallback=args.browser_fallback, headless=not args.headed, save_dir=save_dir)
+                           browser_fallback=args.browser_fallback, headless=not args.headed, save_dir=save_dir,
+                           manual_files=args.manual_files)
         except Exception as e:  # one broken site must not end the walk
             r = {"site": site, "state": get_election_site_config(site).get("state", site), "kind": "html",
                  "status": "HTTP_ERROR", "stale": False, "records": 0, "problems": [f"check crashed: {e!r}"],

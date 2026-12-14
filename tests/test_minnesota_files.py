@@ -88,7 +88,7 @@ class TestRunner:
         assert records[0]["source_url"] == "https://candidates.sos.mn.gov/#federal_state_county"
 
     def test_run_election_spider_takes_the_download_path(self, monkeypatch):
-        monkeypatch.setattr(sr, "run_browser_downloads", lambda site, config, headless=True: [{"x": site}])
+        monkeypatch.setattr(sr, "run_browser_downloads", lambda site, config, headless=True, store_dir=None: [{"x": site}])
         assert sr.run_election_spider("mn", project_dir="PoliticalPoller") == [{"x": "mn"}]
 
     def test_records_fit_the_scrapy_item(self):
@@ -136,3 +136,107 @@ class TestTheRealStartPage:
         assert result["status"] == "OK" and result["records"] == 5
         assert [os.path.basename(p["saved_html"]) for p in result["pages"]] == [
             "mn_00_federal_state_county.txt", "mn_01_local.txt"]
+
+
+class TestManualProcess:
+    """When the automatic download gets stuck on CandidateFilingTextView.aspx?download=false."""
+
+    def _stuck_browser(self, monkeypatch, tmp_path, save_after=None):
+        import utils
+        from tests.test_utils import TestBrowserDownloads
+        harness = TestBrowserDownloads()
+        viewer = "https://candidates.sos.mn.gov/CandidateFilingTextView.aspx?download=false"
+
+        def click(page, selector):
+            page.url, page.html = viewer, "<html><p>Your file is ready</p></html>"
+        context, _, _ = harness.make(monkeypatch, tmp_path, click,
+                                     lambda url, **kw: harness.Resp(url, b"<html>still a page</html>",
+                                                                    ctype="text/html"))
+        manual_dir = tmp_path / "manual_downloads" / "mn"
+        ticks = {"n": 0}
+
+        def sleep(_):
+            ticks["n"] += 1
+            if save_after and ticks["n"] == save_after:
+                manual_dir.mkdir(parents=True, exist_ok=True)
+                for name, body in (("federal_state_county", STATE_FILE), ("local", LOCAL_FILE)):
+                    path = manual_dir / f"{name}.txt"
+                    path.write_bytes(body)
+        monkeypatch.setattr(utils.time, "sleep", sleep)
+        return utils, manual_dir
+
+    def test_headed_run_prints_the_steps_and_picks_up_hand_saved_files(self, monkeypatch, tmp_path, capsys):
+        utils, manual_dir = self._stuck_browser(monkeypatch, tmp_path, save_after=60)
+        items = [{k: d[k] for k in ("name", "click", "label")} for d in MN["browser_downloads"]]
+        files = utils.fetch_downloads_persistent_browser(
+            MN["start_urls"][0], items, headless=False, ready_selector="#state", settle_seconds=1,
+            download_timeout=2, manual_dir=str(manual_dir), site_name="mn")
+        out = capsys.readouterr().out
+        assert "MANUAL DOWNLOAD NEEDED -- mn" in out
+        assert "Candidate Filings - Federal, State, and County Offices" in out
+        assert str(manual_dir / "federal_state_county.txt") in out and "Ctrl+A" in out
+        assert files["federal_state_county"]["via"] == "manual file" and files["local"]["content"] == LOCAL_FILE
+        assert (manual_dir / "HOW_TO.txt").exists()
+
+    def test_headless_run_prints_the_steps_and_fails(self, monkeypatch, tmp_path, capsys):
+        import pytest as _pytest
+        utils, manual_dir = self._stuck_browser(monkeypatch, tmp_path)
+        items = [{"name": "federal_state_county", "click": "#state", "label": "Federal file"}]
+        with _pytest.raises(utils.BrowserFetchError, match="manual download steps"):
+            utils.fetch_downloads_persistent_browser(MN["start_urls"][0], items, headless=True,
+                                                     ready_selector="#state", settle_seconds=1,
+                                                     download_timeout=2, manual_dir=str(manual_dir), site_name="mn")
+        assert "MANUAL DOWNLOAD NEEDED" in capsys.readouterr().out
+
+    def test_hand_saved_html_is_reduced_to_its_text(self, tmp_path):
+        import utils
+        (tmp_path / "federal_state_county.html").write_text(
+            "<html><body><textarea>" + STATE_FILE.decode("cp1252") + "</textarea></body></html>")
+        (tmp_path / "local.txt").write_bytes(LOCAL_FILE)
+        files = utils.read_manual_downloads(str(tmp_path), MN["browser_downloads"])
+        rows = ep.parse_delimited(files["federal_state_county"]["content"], STATE_SPEC["parser"])
+        assert [r["candidate_name"] for r in rows] == ["Ada Example", "John Smith", "Cleo Test"]
+
+    def test_missing_files_are_named(self, tmp_path):
+        import pytest as _pytest
+        import utils
+        with _pytest.raises(FileNotFoundError, match="federal_state_county.txt.*local.txt"):
+            utils.read_manual_downloads(str(tmp_path), MN["browser_downloads"])
+
+    def test_cli_manual_import(self, tmp_path, capsys):
+        import cli
+        folder = tmp_path / "manual_downloads" / "mn"
+        assert cli.main(["manual-import", "mn", "--store-dir", str(tmp_path)]) == 1
+        assert "MANUAL DOWNLOAD NEEDED" in capsys.readouterr().out
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "federal_state_county.txt").write_bytes(STATE_FILE)
+        (folder / "local.txt").write_bytes(LOCAL_FILE)
+        assert cli.main(["manual-import", "mn", "--store-dir", str(tmp_path), "--dry-run"]) == 0
+        assert "Read 5 candidate row(s)" in capsys.readouterr().out
+        assert cli.main(["manual-import", "mn", "--store-dir", str(tmp_path)]) == 0
+        assert "5 new candidates" in capsys.readouterr().out
+        assert (tmp_path / "candidates_mn.json").exists()
+
+    def test_state_check_with_manual_files(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        folder = tmp_path / "data" / "manual_downloads" / "mn"
+        folder.mkdir(parents=True)
+        (folder / "federal_state_county.txt").write_bytes(STATE_FILE)
+        (folder / "local.txt").write_bytes(LOCAL_FILE)
+        result = sc.check_site("mn", None, today=date(2026, 12, 13), manual_files=True)
+        assert result["status"] == "OK" and result["records"] == 5
+        assert {p["delivered_via"] for p in result["pages"]} == {"manual file"}
+
+    def test_a_leftover_file_from_an_earlier_run_is_not_taken(self, tmp_path):
+        import os as _os
+        import time as _time
+        import utils
+        path = tmp_path / "local.txt"
+        path.write_bytes(LOCAL_FILE)
+        old = _time.time() - 3600
+        _os.utime(path, (old, old))
+        seen = {}
+        assert utils._read_manual_file(str(path), _time.time(), seen) is None     # saved before this run
+        path.write_bytes(LOCAL_FILE)                                              # saved again now
+        assert utils._read_manual_file(str(path), _time.time() - 5, seen) is None  # first look: size noted
+        assert utils._read_manual_file(str(path), _time.time() - 5, seen) == LOCAL_FILE

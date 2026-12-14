@@ -218,19 +218,33 @@ Param[in] config:     The site's config
 Param[in] headless:   Browser mode
 Param[in] fetch_fn:   Injected for tests; defaults to
     utils.fetch_downloads_persistent_browser
+Param[in] store_dir:  Data folder (the manual files live under it)
+Param[in] manual_only: Skip the browser; read the hand-saved files from
+    data/manual_downloads/<site>/ (utils.read_manual_downloads)
 Param[out] records:   Stamped candidate records from every file
 Owner: @open-analysis
 LLM: claude-opus-5.5
 """
-def run_browser_downloads(site: str, config: dict, headless: bool = True, fetch_fn=None) -> list:
+def manual_download_dir(site: str, store_dir: str = None) -> str:
+    """Where hand-saved download files for `site` go: data/manual_downloads/<site>/."""
+    return os.path.join(store_dir or "data", "manual_downloads", site)
+
+
+def run_browser_downloads(site: str, config: dict, headless: bool = True, fetch_fn=None, store_dir: str = None,
+                          manual_only: bool = False) -> list:
     from election_table_parsers import apply_county_scope, build_candidate_records, parse_delimited
-    if fetch_fn is None:
-        from utils import fetch_downloads_persistent_browser as fetch_fn
     start_url = config["start_urls"][0]
     specs = config["browser_downloads"]
-    files = fetch_fn(start_url, [{"name": d["name"], "click": d["click"]} for d in specs], headless=headless,
-                     ready_selector=config.get("ready_selector", "table"),
-                     block_markers=config.get("block_markers"))
+    items = [{k: d[k] for k in ("name", "click", "label") if k in d} for d in specs]
+    manual_dir = manual_download_dir(site, store_dir)
+    if manual_only:
+        from utils import read_manual_downloads
+        files = read_manual_downloads(manual_dir, items)
+    else:
+        if fetch_fn is None:
+            from utils import fetch_downloads_persistent_browser as fetch_fn
+        files = fetch_fn(start_url, items, headless=headless, ready_selector=config.get("ready_selector", "table"),
+                         block_markers=config.get("block_markers"), manual_dir=manual_dir, site_name=site)
     records = []
     for spec in specs:
         got = files.get(spec["name"])
@@ -324,7 +338,7 @@ def run_election_spider(
 
     if config.get("requires_browser") and config.get("browser_downloads"):
         # Lists offered only as files behind postback links (Minnesota).
-        return run_browser_downloads(site, config, headless=headless)
+        return run_browser_downloads(site, config, headless=headless, store_dir=store_dir)
 
     if config.get("requires_browser"):
         start_url = config["start_urls"][0]
