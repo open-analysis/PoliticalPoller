@@ -23,6 +23,7 @@ LLM: claude-sonnet-5
 """
 
 import logging
+import re
 import time
 import requests
 from urllib.parse import urlparse
@@ -186,6 +187,62 @@ def _looks_solved(page, expected_host: str, ready_selector: str = "table", block
         return False
     return page.query_selector(ready_selector) is not None
 
+class BrowserFetchError(RuntimeError):
+    """A browser fetch that didn't reach the page's content. Carries what the
+    browser was showing (html, url, title) so callers can save it."""
+
+    def __init__(self, message: str, html: str = "", url: str = "", title: str = ""):
+        super().__init__(message)
+        self.html, self.url, self.title = html, url, title
+
+
+class BrowserTimeoutError(BrowserFetchError, TimeoutError):
+    """Nobody solved the page within manual_wait_seconds."""
+
+
+def _safe_content(page) -> str:
+    """page.content(), or "" while the page is mid-navigation (a challenge
+    page redirecting itself raises 'Execution context was destroyed')."""
+    try:
+        return page.content()
+    except Exception:
+        return ""
+
+
+def _page_title(page) -> str:
+    try:
+        return (page.title() or "").strip()
+    except Exception:
+        return ""
+
+
+"""
+Description: Watches a freshly loaded page until it settles: the list is
+    there ("ready"), a block page is showing ("blocked"), or neither after
+    settle_seconds ("unknown" -- e.g. a "verifying your browser" interstitial
+    whose CAPTCHA appears later, or a page that never shows the list).
+    Deciding from the first snapshot alone is what used to close a headed
+    window before there was anything to solve.
+Param[in] page, expected_host, ready_selector, block_markers:  As _looks_solved
+Param[in] settle_seconds:  How long to watch
+Param[out] state:          "ready" / "blocked" / "unknown"
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def _settle(page, expected_host: str, ready_selector: str, block_markers, settle_seconds: int) -> str:
+    waited = 0
+    while True:
+        content = _safe_content(page)
+        if content and _looks_blocked(content, block_markers):
+            return "blocked"
+        if content and _looks_solved(page, expected_host, ready_selector, block_markers):
+            return "ready"
+        if waited >= settle_seconds:
+            return "unknown"
+        time.sleep(1)
+        waited += 1
+
+
 """
 Description: Fetches the page using a real Chromium browser with a
     persistent, on-disk profile so cookies/fingerprint stay consistent
@@ -206,6 +263,10 @@ Param[in] ready_selector:       CSS selector that only the real results page
     _looks_solved). The expected host is taken from `url`.
 Param[in] block_markers:        Site-specific block-page markers (see
     _looks_blocked); None = the defaults
+Param[in] settle_seconds:       How long to watch a freshly loaded page for
+    the list or a block page before deciding (see _settle). A headed run
+    whose page shows neither then waits for a human like a CAPTCHA does;
+    a headless one raises BrowserFetchError carrying the page it saw
 Owner: @open-analysis
 LLM: claude-sonnet-5.5
 """
@@ -216,61 +277,75 @@ def fetch_soup_persistent_browser(
     manual_wait_seconds: int = 600,
     ready_selector: str = "table",
     block_markers=None,
+    settle_seconds: int = 20,
 ) -> BeautifulSoup:
     expected_host = urlparse(url).hostname or ""
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir,
-            headless=headless,
-            viewport={"width": 1920, "height": 1080},
-        )
-        stealth = Stealth()
-        stealth.apply_stealth_sync(context)
-
-        page = context.pages[0] if context.pages else context.new_page()
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
-
-        content = page.content()
-
-        if _looks_blocked(content, block_markers):
-            if headless:
-                context.close()
-                raise RuntimeError(
-                    "Blocked, and running headless so there's no window to "
-                    "solve a CAPTCHA in. Re-run with headless=False once to "
-                    "solve it manually -- the persistent profile will then "
-                    "keep working (including headless=True) until the "
-                    "session expires again."
-                )
-
-            print("Blocked. Please solve the CAPTCHA in the browser window...")
-            waited = 0
-            last_message_at = 0
-            while waited < manual_wait_seconds:
-                if _looks_solved(page, expected_host, ready_selector, block_markers):
-                    print("Looks solved! Continuing...")
-                    break
-                if waited - last_message_at >= 15:
-                    print(f"  ...still waiting ({waited}s elapsed)")
-                    last_message_at = waited
-                time.sleep(1)
-                waited += 1
-            else:
-                context.close()
-                raise TimeoutError(
-                    f"Gave up after {manual_wait_seconds}s without detecting "
-                    "a solved page."
-                )
-
-            content = page.content()
-
-        context.close()
-
-        if _looks_blocked(content, block_markers):
-            raise RuntimeError(
-                "Still blocked after the solve attempt. Something's off -- "
-                "worth inspecting a fresh debug_page.html-style dump here."
+        try:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir,
+                headless=headless,
+                viewport={"width": 1920, "height": 1080},
             )
+        except Exception as e:
+            if re.search(r"ProcessSingleton|SingletonLock|already running|user data directory is already in use",
+                         str(e), re.I):
+                raise RuntimeError(
+                    f"The browser profile {os.path.abspath(user_data_dir)!r} is in use by another browser window "
+                    "(an earlier run still open, or one that crashed). Close that window, or delete the "
+                    "SingletonLock file in the profile folder, and try again."
+                ) from e
+            raise
+        try:
+            stealth = Stealth()
+            stealth.apply_stealth_sync(context)
+
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+            state = _settle(page, expected_host, ready_selector, block_markers, settle_seconds)
+            if state != "ready":
+                if headless:
+                    reason = ("a CAPTCHA/bot check" if state == "blocked"
+                              else f"no {ready_selector!r} after {settle_seconds}s")
+                    raise BrowserFetchError(
+                        f"Blocked ({reason}), and running headless so there's no window to "
+                        "solve it in. Re-run with headless=False (--headed) once to solve it manually -- "
+                        "the persistent profile will then keep working (including headless=True) until "
+                        "the session expires again.",
+                        html=_safe_content(page), url=page.url, title=_page_title(page))
+
+                print(f"The page at {url} hasn't shown the candidate list yet"
+                      + (" (it's showing a CAPTCHA/bot check)" if state == "blocked" else "")
+                      + ". Complete any check in the browser window; it closes by itself once the list "
+                        f"loads (waiting up to {manual_wait_seconds // 60} min).", flush=True)
+                waited = 0
+                last_message_at = 0
+                while waited < manual_wait_seconds:
+                    if _looks_solved(page, expected_host, ready_selector, block_markers):
+                        print("Looks solved! Continuing...")
+                        break
+                    if waited - last_message_at >= 15:
+                        print(f"  ...still waiting ({waited}s elapsed; page title {_page_title(page)!r})")
+                        last_message_at = waited
+                    time.sleep(1)
+                    waited += 1
+                else:
+                    raise BrowserTimeoutError(
+                        f"Gave up after {manual_wait_seconds}s without detecting "
+                        "a solved page.", html=_safe_content(page), url=page.url, title=_page_title(page))
+            content = _safe_content(page)
+        except BrowserFetchError:
+            raise
+        except Exception as e:
+            raise BrowserFetchError(f"{type(e).__name__}: {e}") from e
+        finally:
+            context.close()
+
+        if _looks_blocked(content, block_markers):
+            raise BrowserFetchError(
+                "Still blocked after the solve attempt. Something's off -- "
+                "the page the browser ended on is saved with the check report.", html=content)
 
         return BeautifulSoup(content, "html.parser")
 

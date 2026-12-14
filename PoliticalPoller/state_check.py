@@ -194,8 +194,13 @@ def browser_fetch(url: str, headless: bool = True, ready_selector: str = "table"
         return {"status": 200, "url": url, "text": html, "content": html.encode(), "content_type": "text/html",
                 "error": None, "robots_blocked": False}
     except Exception as e:
-        return {"status": None, "url": url, "text": "", "content": b"", "content_type": "",
-                "error": f"browser: {type(e).__name__}: {e}", "robots_blocked": False}
+        # Keep what the browser was showing, so the report rates it (BLOCKED,
+        # NO_TABLES, ...) and saves it under pages/ for a look.
+        seen = getattr(e, "html", "") or ""
+        title = getattr(e, "title", "") or ""
+        error = f"browser: {type(e).__name__}: {e}" + (f" (page title {title!r})" if title else "")
+        return {"status": 200 if seen else None, "url": getattr(e, "url", "") or url, "text": seen,
+                "content": seen.encode(), "content_type": "text/html", "error": error, "robots_blocked": False}
 
 
 def _clean(text) -> str:
@@ -517,6 +522,9 @@ def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
             fetched = pre_fetched.pop(url)
             used_browser = False
         elif config.get("requires_browser"):
+            if not headless:
+                print(f"  {site}: opening a browser window for {url} -- complete any check or CAPTCHA there; "
+                      "it closes by itself once the candidate list loads.", flush=True)
             fetched = browser_fetch_fn(url, headless=headless, ready_selector=ready,
                                        block_markers=config.get("block_markers"))
             used_browser = True

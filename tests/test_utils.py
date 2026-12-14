@@ -397,3 +397,57 @@ class TestMakeSession:
 
         monkeypatch.setattr(requests.Session, "get", boom)
         assert utils.make_session("https://a.test") is not None
+
+
+INTERSTITIAL = "<html><title>Verifying</title><p>Checking your browser...</p></html>"
+
+
+class TestPersistentBrowserSettling:
+    """The Dec 2026 report: `./check_states.sh mn --headed` opened Chrome and closed it at once,
+    because the first snapshot was neither a CAPTCHA nor the list."""
+
+    def test_an_interstitial_that_turns_into_the_list_is_waited_for(self, browser):
+        state, fetch = browser([(MN, INTERSTITIAL), (MN, INTERSTITIAL), (MN, RESULTS)], headless=True)
+        assert "Jane Doe" in fetch().text and state["sleeps"] == 2
+
+    def test_an_interstitial_that_becomes_a_captcha_waits_for_a_human_when_headed(self, browser):
+        steps = [(MN, INTERSTITIAL), (MN, CAPTCHA), (MN, CAPTCHA), (MN, RESULTS)]
+        state, fetch = browser(steps, headless=False)
+        assert "Jane Doe" in fetch().text and state["context"].closed
+
+    def test_a_headed_window_stays_open_when_nothing_recognisable_appears(self, browser):
+        state, fetch = browser([(MN, INTERSTITIAL)] * 3 + [(MN, RESULTS)], headless=False, settle_seconds=1)
+        assert "Jane Doe" in fetch().text  # not closed after the settle window
+
+    def test_headless_gives_up_with_the_page_it_saw(self, browser):
+        state, fetch = browser([(MN, INTERSTITIAL)], headless=True, settle_seconds=2)
+        with pytest.raises(utils.BrowserFetchError) as info:
+            fetch()
+        assert "Checking your browser" in info.value.html and "headless" in str(info.value)
+        assert state["sleeps"] == 2 and state["context"].closed
+
+    def test_a_locked_profile_gets_a_clear_message(self, monkeypatch):
+        class Chromium:
+            def launch_persistent_context(self, *a, **kw):
+                raise Exception("Failed to create a ProcessSingleton for your profile directory")
+
+        class Manager:
+            def __enter__(self):
+                return type("PW", (), {"chromium": Chromium()})()
+
+            def __exit__(self, *exc):
+                return False
+        monkeypatch.setattr(utils, "sync_playwright", lambda: Manager())
+        with pytest.raises(RuntimeError, match="in use by another browser window"):
+            utils.fetch_soup_persistent_browser(MN, user_data_dir="/tmp/prof")
+
+    def test_the_state_check_saves_what_the_browser_saw(self, monkeypatch):
+        import state_check
+        monkeypatch.setattr(utils, "fetch_soup_persistent_browser",
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                utils.BrowserFetchError("Blocked", html=CAPTCHA, url=MN, title="Verify")))
+        got = state_check.browser_fetch(MN, headless=True)
+        assert got["text"] == CAPTCHA and "Verify" in got["error"]
+        page = state_check.check_page({"table_parser": "colspan_hierarchy", "table_parser_config": {}}, got,
+                                      __import__("datetime").date(2026, 12, 13))
+        assert page["status"] == "BLOCKED"
