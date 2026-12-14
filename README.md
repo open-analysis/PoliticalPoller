@@ -237,7 +237,9 @@ Both `run_election_spider()` and `run_news_spider()` read a crawl's output back 
 An individual page that parses to nothing logs the same detail and counts in the `elections/empty_pages` Scrapy stat. That can be normal (a Kentucky category with no filings), so it is only a warning.
 
 ### Bot-protected sites (Minnesota)
-`mn` sits behind a CAPTCHA. The first time, run with `headless=False`: a Chromium window opens, solve the CAPTCHA by hand, and the script continues (it waits up to 10 minutes). The browser profile is saved in `playwright_profile/`, so later runs usually work without solving again, including headless. Both `playwright_profile/` and `data/` are local state; the profile is git-ignored.
+`mn` sits behind a CAPTCHA. The first time, run with `headless=False` (`--headed`): a Chromium window opens, solve the CAPTCHA by hand, and the script continues (it waits up to 10 minutes, and never closes the window before the page it needs is showing; a page that is neither the list nor a recognisable CAPTCHA gets the same wait).
+
+Since December 2026 Minnesota's start page is a search form, not a list, so the browser clicks its two "Downloadable Text Files" links instead (`browser_downloads` in the config): **Federal, State, and County Offices** and **Local Offices** (municipal, school district, hospital district). Both are semicolon-separated text with no header row; the column positions in the config come from the site's `/Media/MediaFileFormat.txt`, which says the layout may change until election day. If a file ever parses to nothing, compare that description with the config. County IDs (88 = statewide) become county names in Minnesota's own numbering, and county and local races are scoped to their county like Texas and Ohio. The state check saves both downloaded files under `pages/`. The browser profile is saved in `playwright_profile/`, so later runs usually work without solving again, including headless. Both `playwright_profile/` and `data/` are local state; the profile is git-ignored.
 
 ### One-off page fetch: `read_page()`
 ```python

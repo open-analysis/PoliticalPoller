@@ -126,9 +126,14 @@ class TestCheckSite:
 
     def test_requires_browser_sites_use_the_browser(self):
         seen = []
+        files = {"federal_state_county": {"content": b"1;Ada Example;1;Governor;88;DFL;;;;;;;;;;ada.test;;;;",
+                                          "filename": "state.txt"},
+                 "local": {"content": b"9;Ben Sample;2;Council Member;62;;;NP;;;;;;;;;;;",
+                           "filename": "local.txt"}}
         result = sc.check_site("mn", FakeFetcher(), today=TODAY,
-                               browser_fetch_fn=lambda url, **kw: seen.append(kw) or page(GOOD, url=url))
-        assert seen and seen[0]["ready_selector"] == "table" and result["pages"][0]["via_browser"]
+                               browser_downloads_fn=lambda url, items, **kw: seen.append((url, kw)) or files)
+        assert seen[0][1]["ready_selector"] == "#ctl00_ContentPlaceHolder1_lbStateMediaFile"
+        assert result["status"] == "OK" and result["records"] == 2 and result["pages"][0]["via_browser"]
 
 
 class TestDocumentAndLanding:

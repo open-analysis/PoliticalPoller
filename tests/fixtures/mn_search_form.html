@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<!-- Minnesota candidate filings start page as fetched in Dec 2026 (search form, no list).
+     Trimmed for the test suite: <head>, scripts and the ViewState removed. -->
+<html><head><title>Candidate Filings</title></head>
+<body>
+<form action="./" id="aspnetForm" method="post"><input id="__VIEWSTATE" name="__VIEWSTATE" type="hidden" value="(removed)"/><input id="__EVENTARGUMENT" name="__EVENTARGUMENT" type="hidden" value=""/><input id="__EVENTTARGET" name="__EVENTTARGET" type="hidden" value=""/>
+<div class="aspNetHidden">
+<input id="ctl00_ContentPlaceHolder1_RadScriptManager1_TSM" name="ctl00_ContentPlaceHolder1_RadScriptManager1_TSM" type="hidden" value=";;System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35:en-US:5be0f87d-5de1-47e7-ad47-5024518166a0:ea597d4b:b25378d2;Telerik.Web.UI, Version=2026.3.812.462, Culture=neutral, PublicKeyToken=121fae78165ba3d4:en-US:ab6aa57e-34e3-4a88-a53e-99567e45582d:16e4e7cd:33715776:f7645509:24ee1bba:f46195d3:2003d0b8:c128760b:88144a7a:1e771326:aa288e2d:258f1c72"/>
+</div>
+
+
+
+<table border="0" cellpadding="0" cellspacing="0" class="mainTable">
+<tbody><tr>
+<td class="navBar">
+<a class="navBar" href="javascript:__doPostBack('ctl00$lbtnLogout','')" id="ctl00_lbtnLogout"></a>
+</td>
+</tr>
+<tr>
+<td>
+<img id="ctl00_imgHeader" src="images/headerBG.jpg"/>
+</td>
+</tr>
+<tr><td align="center" class="appTitle"><span id="ctl00_lblTitle"><h1>Candidate Filings</h1><h2>November 3, 2026 State General Elections</h2></span></td></tr>
+<tr><td class="appSubTitle"><span id="ctl00_lblSubTitle"><p>Candidates for offices elected at the <strong>November 3, 2026 State General Elections</strong> can be found using this candidate finder.</p>
+<p><strong>Candidate names are added during the filing period for federal, state and county offices.</strong><br/>This filing period is Tuesday, May 19 through Tuesday, June 2.<br/><em>Candidates filing using petitions are added after their petitions are reviewed, which may be after the filing period.</em></p>
+<p><strong>Candidate names are added during the filing period for local offices:</strong><br/>
+Offices in cities and school districts that hold primaries - Tuesday, May 19 through Tuesday, June 2<br/>Other municipal and school district offices - Tuesday, July 14 through Tuesday, July 28</p>
+<p>Contact your local clerk for the correct filing period for your municipality or school district.</p>
+<p>Candidates that withdraw are removed from this site.</p>
+<p>The Secretary of State's website has information about how to <a href="https://www.sos.mn.gov/election-administration-campaigns/become-a-candidate/" style="color:#E5E5E5">Become a Candidate</a><br/>as well as more general <a href="https://www.mnvotes.gov" style="color:#E5E5E5">Elections &amp; Voting</a> information.</p></span></td></tr>
+<tr>
+<td class="header"> </td>
+</tr>
+<tr>
+<td><div>
+<table width="758">
+<tbody><tr>
+<td>
+                 
+            </td>
+</tr>
+<tr>
+<td align="center">
+<div id="ctl00_ContentPlaceHolder1_panOfficeTitle" onkeypress="javascript:return WebForm_FireDefaultButton(event, 'ctl00_ContentPlaceHolder1_btnOfficeTitle')">
+</div><div id="ctl00_ContentPlaceHolder1_panOfficeLevel" onkeypress="javascript:return WebForm_FireDefaultButton(event, 'ctl00_ContentPlaceHolder1_btnSearchByOfficeLevel')">
+</div><table class="candidateFilingDataTable">
+<tbody><tr>
+<td valign="top" width="758">
+<table>
+<tbody><tr>
+<td width="758">
+<fieldset>
+<legend>Basic Search</legend>
+<table>
+<tbody><tr>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnStateOffices','')" id="ctl00_ContentPlaceHolder1_btnStateOffices" style="margin-left: 50px;">State &amp; Federal Offices</a>
+</td>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnStateExecutiveOffices','')" id="ctl00_ContentPlaceHolder1_btnStateExecutiveOffices" style="margin-left: 50px;">State Executive Offices</a>
+</td>
+</tr>
+<tr>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnStateOfficesWOJudicial','')" id="ctl00_ContentPlaceHolder1_btnStateOfficesWOJudicial" style="margin-left: 50px;">State &amp; Federal Offices w/o Judicial</a>
+</td>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnStateSenatorialOffices','')" id="ctl00_ContentPlaceHolder1_btnStateSenatorialOffices" style="margin-left: 50px;">State Senate Offices</a>
+</td>
+</tr>
+<tr>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnJudicialOffices','')" id="ctl00_ContentPlaceHolder1_btnJudicialOffices" style="margin-left: 50px;">Judicial Offices</a>
+</td>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnStateRepOffices','')" id="ctl00_ContentPlaceHolder1_btnStateRepOffices" style="margin-left: 50px;">State Representative Offices</a>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+                                                         
+                                                    </td>
+</tr>
+</tbody></table>
+</fieldset>
+</td>
+</tr>
+</tbody></table>
+</td>
+</tr>
+<tr align="center">
+<td valign="top">
+<span id="ctl00_ContentPlaceHolder1_lblOfficeTitleErrorMessage" style="color:Red;"></span>
+</td>
+</tr>
+<tr>
+<td>
+<fieldset>
+<legend>Search by Office Title</legend>
+<table width="100%">
+<tbody><tr>
+<td class="rightAlign" width="175px">
+                                                Office Title:
+                                            </td>
+<td>
+<div class="RadComboBox RadComboBox_Default" id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName" style="width:400px;white-space:normal;">
+<!-- 2026.3.812.462 --><table style="border-width:0;border-collapse:collapse;width:100%" summary="combobox">
+<tbody><tr>
+<td class="rcbInputCell rcbInputCellLeft" style="width:100%;"><input autocomplete="off" class="rcbInput radPreventDecorate" id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_Input" name="ctl00$ContentPlaceHolder1$radOfficeTitlesByName" type="text" value=""/></td><td class="rcbArrowCell rcbArrowCellRight"><a id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_Arrow" style="overflow: hidden;display: block;position: relative;outline: none;">select</a></td>
+</tr>
+</tbody></table><div class="rcbSlide" style="z-index: 6000; display: none; height: 185px;"><div class="RadComboBoxDropDown RadComboBoxDropDown_Default" id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_DropDown" style="height: 183px;"><div class="rcbScroll rcbWidth"></div><div class="rcbMoreResults" id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_MoreResultsBox"><a id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_MoreResultsBoxImage" title="Show more results"><span class="p-icon p-i-arrow-60-down"></span></a><span></span></div></div></div><input autocomplete="off" id="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_ClientState" name="ctl00_ContentPlaceHolder1_radOfficeTitlesByName_ClientState" type="hidden"/>
+</div>
+</td>
+<td>
+                                                 
+                                            </td>
+</tr>
+<tr>
+<td colspan="2">
+                                                 
+                                            </td>
+<td>
+<input id="ctl00_ContentPlaceHolder1_btnOfficeTitle" name="ctl00$ContentPlaceHolder1$btnOfficeTitle" type="submit" value="Search"/>
+</td>
+</tr>
+<tr>
+<td colspan="3">
+                                                 
+                                            </td>
+</tr>
+</tbody></table>
+</fieldset>
+</td>
+</tr>
+<tr align="center">
+<td valign="top">
+<span id="ctl00_ContentPlaceHolder1_lblOfficeLevelErrorMessage" style="color:Red;"></span>
+</td>
+</tr>
+<tr>
+<td valign="top" width="758px">
+<!--- This javascript is for the web service call -->
+
+<fieldset>
+<legend>Search by Office</legend>
+<table width="100%">
+<tbody><tr>
+<td class="rightAlign" width="175px">
+                                                Offices:
+                                            </td>
+<td>
+<div class="RadComboBox RadComboBox_Default" id="ctl00_ContentPlaceHolder1_ddlOfficeLevel" style="width:160px;white-space:normal;">
+<table style="border-width:0;border-collapse:collapse;width:100%" summary="combobox">
+<tbody><tr class="rcbReadOnly">
+<td class="rcbInputCell rcbInputCellLeft" style="width:100%;"><input autocomplete="off" class="rcbInput radPreventDecorate" id="ctl00_ContentPlaceHolder1_ddlOfficeLevel_Input" name="ctl00$ContentPlaceHolder1$ddlOfficeLevel" readonly="readonly" type="text" value="State &amp; Federal"/></td><td class="rcbArrowCell rcbArrowCellRight"><a id="ctl00_ContentPlaceHolder1_ddlOfficeLevel_Arrow" style="overflow: hidden;display: block;position: relative;outline: none;">select</a></td>
+</tr>
+</tbody></table><div class="rcbSlide" style="z-index:6000;display:none;"><div class="RadComboBoxDropDown RadComboBoxDropDown_Default" id="ctl00_ContentPlaceHolder1_ddlOfficeLevel_DropDown"><div class="rcbScroll rcbWidth"><ul class="rcbList"><li class="rcbItem">State &amp; Federal</li><li class="rcbItem">County</li><li class="rcbItem">City / Township</li><li class="rcbItem">School District</li><li class="rcbItem">Hospital District</li></ul></div></div></div><input autocomplete="off" id="ctl00_ContentPlaceHolder1_ddlOfficeLevel_ClientState" name="ctl00_ContentPlaceHolder1_ddlOfficeLevel_ClientState" type="hidden"/>
+</div>
+</td>
+<td>
+                                                 
+                                            </td>
+</tr>
+<tr id="ctl00_ContentPlaceHolder1_rowShowOffices1">
+<td class="rightAlign">
+<label for="ctl00_ContentPlaceHolder1_chkFederalOffices">Federal Offices:</label><input checked="checked" id="ctl00_ContentPlaceHolder1_chkFederalOffices" name="ctl00$ContentPlaceHolder1$chkFederalOffices" onclick="JavaScript:ResetOfficeTitlesDDL();" type="checkbox"/>
+</td>
+<td class="rightAlign">
+<label for="ctl00_ContentPlaceHolder1_chkStateRepresentativeOffices">State Representative Offices:</label><input checked="checked" id="ctl00_ContentPlaceHolder1_chkStateRepresentativeOffices" name="ctl00$ContentPlaceHolder1$chkStateRepresentativeOffices" onclick="JavaScript:ResetOfficeTitlesDDL();" type="checkbox"/>
+</td>
+<td>
+                                                 
+                                            </td>
+</tr>
+<tr id="ctl00_ContentPlaceHolder1_rowShowOffices2">
+<td class="rightAlign">
+<label for="ctl00_ContentPlaceHolder1_chkExecutiveOffices">State Executive Offices:</label><input checked="checked" id="ctl00_ContentPlaceHolder1_chkExecutiveOffices" name="ctl00$ContentPlaceHolder1$chkExecutiveOffices" onclick="JavaScript:ResetOfficeTitlesDDL();" type="checkbox"/>
+</td>
+<td class="rightAlign">
+<label for="ctl00_ContentPlaceHolder1_chkJudicialOffices">Judicial Offices:</label><input id="ctl00_ContentPlaceHolder1_chkJudicialOffices" name="ctl00$ContentPlaceHolder1$chkJudicialOffices" onclick="JavaScript:ResetOfficeTitlesDDL();" type="checkbox"/>
+</td>
+<td style="width: 300px;">
+                                                 
+                                            </td>
+</tr>
+<tr id="ctl00_ContentPlaceHolder1_rowShowOffices3">
+<td class="rightAlign">
+<label for="ctl00_ContentPlaceHolder1_chkStateSenatorialOffices">State Senate Offices:</label><input checked="checked" id="ctl00_ContentPlaceHolder1_chkStateSenatorialOffices" name="ctl00$ContentPlaceHolder1$chkStateSenatorialOffices" onclick="JavaScript:ResetOfficeTitlesDDL();" type="checkbox"/>
+</td>
+<td>
+                                                 
+                                            </td>
+<td>
+                                                 
+                                            </td>
+</tr>
+<tr id="ctl00_ContentPlaceHolder1_rowShowPoliticalParties">
+<td class="rightAlign">
+                                                Political Party:
+                                            </td>
+<td colspan="2">
+<div class="RadComboBox RadComboBox_Default" id="ctl00_ContentPlaceHolder1_ddlPoliticalParty" style="width:400px;white-space:normal;">
+<table style="border-width:0;border-collapse:collapse;width:100%" summary="combobox">
+<tbody><tr>
+<td class="rcbInputCell rcbInputCellLeft" style="width:100%;"><input autocomplete="off" class="rcbInput radPreventDecorate" id="ctl00_ContentPlaceHolder1_ddlPoliticalParty_Input" name="ctl00$ContentPlaceHolder1$ddlPoliticalParty" type="text" value="All Political Parties"/></td><td class="rcbArrowCell rcbArrowCellRight"><a id="ctl00_ContentPlaceHolder1_ddlPoliticalParty_Arrow" style="overflow: hidden;display: block;position: relative;outline: none;">select</a></td>
+</tr>
+</tbody></table><div class="rcbSlide" style="z-index: 6000; display: none; height: 185px;"><div class="RadComboBoxDropDown RadComboBoxDropDown_Default" id="ctl00_ContentPlaceHolder1_ddlPoliticalParty_DropDown" style="height: 183px;"><div class="rcbScroll rcbWidth"><ul class="rcbList"><li class="rcbItem">All Political Parties</li><li class="rcbItem">Republican</li><li class="rcbItem">Democratic-Farmer-Labor</li><li class="rcbItem">People of Minnesota</li><li class="rcbItem">Forward Independence</li><li class="rcbItem">Green</li><li class="rcbItem">Independent</li><li class="rcbItem">Libertarian</li><li class="rcbItem">United New Independence</li><li class="rcbItem">Nonpartisan</li></ul></div></div></div><input autocomplete="off" id="ctl00_ContentPlaceHolder1_ddlPoliticalParty_ClientState" name="ctl00_ContentPlaceHolder1_ddlPoliticalParty_ClientState" type="hidden"/>
+</div>
+</td>
+</tr>
+<tr>
+<td class="rightAlign">
+                                                Office Title:
+                                            </td>
+<td colspan="2">
+<div class="RadComboBox RadComboBox_Default" id="ctl00_ContentPlaceHolder1_radOfficeTitle" style="width:400px;white-space:normal;">
+<table style="border-width:0;border-collapse:collapse;width:100%" summary="combobox">
+<tbody><tr>
+<td class="rcbInputCell rcbInputCellLeft" style="width:100%;"><input autocomplete="off" class="rcbInput radPreventDecorate" id="ctl00_ContentPlaceHolder1_radOfficeTitle_Input" name="ctl00$ContentPlaceHolder1$radOfficeTitle" type="text" value=""/></td><td class="rcbArrowCell rcbArrowCellRight"><a id="ctl00_ContentPlaceHolder1_radOfficeTitle_Arrow" style="overflow: hidden;display: block;position: relative;outline: none;">select</a></td>
+</tr>
+</tbody></table><div class="rcbSlide" style="z-index: 6000; display: none; height: 185px;"><div class="RadComboBoxDropDown RadComboBoxDropDown_Default" id="ctl00_ContentPlaceHolder1_radOfficeTitle_DropDown" style="height: 183px;"><div class="rcbScroll rcbWidth"></div><div class="rcbMoreResults" id="ctl00_ContentPlaceHolder1_radOfficeTitle_MoreResultsBox"><a id="ctl00_ContentPlaceHolder1_radOfficeTitle_MoreResultsBoxImage" title="Show more results"><span class="p-icon p-i-arrow-60-down"></span></a><span></span></div></div></div><input autocomplete="off" id="ctl00_ContentPlaceHolder1_radOfficeTitle_ClientState" name="ctl00_ContentPlaceHolder1_radOfficeTitle_ClientState" type="hidden"/>
+</div>
+</td>
+</tr>
+<tr>
+<td colspan="3">
+                                                 
+                                            </td>
+</tr>
+<tr>
+<td class="searchButton" colspan="3">
+<input id="ctl00_ContentPlaceHolder1_btnSearchByOfficeLevel" name="ctl00$ContentPlaceHolder1$btnSearchByOfficeLevel" onclick="javascript:__doPostBack('ctl00$ContentPlaceHolder1$btnSearchByOfficeLevel','')" type="button" value="Search"/>
+</td>
+</tr>
+</tbody></table>
+</fieldset>
+</td>
+</tr>
+<tr align="center">
+<td valign="top">
+<span id="ctl00_ContentPlaceHolder1_lblCandidateNameErrorMessage" style="color:Red;"></span>
+</td>
+</tr>
+<tr>
+<td>
+<div id="ctl00_ContentPlaceHolder1_Panel2" onkeypress="javascript:return WebForm_FireDefaultButton(event, 'ctl00_ContentPlaceHolder1_btnSearchByCandidateName')">
+<fieldset>
+<legend>Search by Candidate Name</legend>
+<table width="100%">
+<tbody><tr>
+<td class="rightAlign" width="175px">
+                                                Candidate Name:
+                                            </td>
+<td>
+<input id="ctl00_ContentPlaceHolder1_txtCandidateName" name="ctl00$ContentPlaceHolder1$txtCandidateName" style="width:400px;" type="text"/>
+</td>
+<td>
+                                                 
+                                            </td>
+</tr>
+<tr>
+<td colspan="2">
+                                                 
+                                            </td>
+<td align="left" class="searchButton">
+<input id="ctl00_ContentPlaceHolder1_btnSearchByCandidateName" name="ctl00$ContentPlaceHolder1$btnSearchByCandidateName" type="submit" value="Search"/>
+</td>
+</tr>
+<tr>
+<td colspan="3">
+                                                 
+                                            </td>
+</tr>
+</tbody></table>
+</fieldset>
+</div>
+</td>
+</tr>
+<tr>
+<td>
+<fieldset>
+<legend>Downloadable Text Files</legend>
+<table>
+<tbody><tr>
+<td width="25px">
+                                             
+                                        </td>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$lbStateMediaFile','')" id="ctl00_ContentPlaceHolder1_lbStateMediaFile">Candidate Filings - Federal, State, and County Offices</a>
+</td>
+</tr>
+<tr>
+<td>
+                                             
+                                        </td>
+<td>
+<a href="javascript:__doPostBack('ctl00$ContentPlaceHolder1$lbLocalMediaFile','')" id="ctl00_ContentPlaceHolder1_lbLocalMediaFile">Candidate Filings - Local Offices (Municipal, School District, and Hospital District)</a>
+</td>
+</tr>
+<tr>
+<td width="25px"> 
+                                        </td>
+<td>
+<a href="/Media/MediaFileFormat.txt">Text file layout description</a>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+                                             
+                                        </td>
+</tr>
+</tbody></table>
+</fieldset>
+</td>
+</tr>
+</tbody></table>
+</td>
+</tr>
+</tbody></table>
+
+</div>
+</td>
+</tr>
+<tr><td align="center"> </td></tr>
+<tr>
+<td class="footerRow">
+<br/>
+</td>
+</tr>
+</tbody></table>
+<div class="aspNetHidden">
+<input id="__VIEWSTATEGENERATOR" name="__VIEWSTATEGENERATOR" type="hidden" value="6E046FE0"/>
+<input id="__SCROLLPOSITIONX" name="__SCROLLPOSITIONX" type="hidden" value="0"/>
+<input id="__SCROLLPOSITIONY" name="__SCROLLPOSITIONY" type="hidden" value="0"/>
+</div>
+
+</form>
+</body></html>

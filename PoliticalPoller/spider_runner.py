@@ -209,6 +209,45 @@ def _warn_no_records(site: str, facts: list) -> None:
 
 
 """
+Description: Fetches and parses a site's downloadable candidate files
+    (config "browser_downloads"): solves any bot check in the persistent
+    browser, clicks each download link, parses each file with
+    parse_delimited() and its own column layout, and stamps the records.
+Param[in] site:       Site key
+Param[in] config:     The site's config
+Param[in] headless:   Browser mode
+Param[in] fetch_fn:   Injected for tests; defaults to
+    utils.fetch_downloads_persistent_browser
+Param[out] records:   Stamped candidate records from every file
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def run_browser_downloads(site: str, config: dict, headless: bool = True, fetch_fn=None) -> list:
+    from election_table_parsers import apply_county_scope, build_candidate_records, parse_delimited
+    if fetch_fn is None:
+        from utils import fetch_downloads_persistent_browser as fetch_fn
+    start_url = config["start_urls"][0]
+    specs = config["browser_downloads"]
+    files = fetch_fn(start_url, [{"name": d["name"], "click": d["click"]} for d in specs], headless=headless,
+                     ready_selector=config.get("ready_selector", "table"),
+                     block_markers=config.get("block_markers"))
+    records = []
+    for spec in specs:
+        got = files.get(spec["name"])
+        if not got:
+            _warn_no_records(site, [f"the {spec['name']!r} download was not received"])
+            continue
+        raw = parse_delimited(got["content"], spec["parser"])
+        if not raw:
+            _warn_no_records(site, [f"the {spec['name']!r} file ({got.get('filename')}) parsed to nothing; "
+                                    "its layout may have changed (see the site's file format description)"])
+        apply_county_scope(raw, config.get("state", ""))
+        records.extend(build_candidate_records(raw, site, config.get("state", ""),
+                                               f"{start_url}#{spec['name']}"))
+    return records
+
+
+"""
 Description: Runs the appropriate crawl path for a configured government
     election/candidate site and returns scraped candidates as a list of
     dicts, regardless of whether the site needs Scrapy or a real browser.
@@ -282,6 +321,10 @@ def run_election_spider(
             return records
 
     config = get_election_site_config(site)
+
+    if config.get("requires_browser") and config.get("browser_downloads"):
+        # Lists offered only as files behind postback links (Minnesota).
+        return run_browser_downloads(site, config, headless=headless)
 
     if config.get("requires_browser"):
         start_url = config["start_urls"][0]

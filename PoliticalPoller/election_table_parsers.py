@@ -544,6 +544,8 @@ def build_candidate_records(records: list, site: str, state: str, source_url: st
             "filer_id": r.get("filer_id") or None,
             "status": r.get("status") or None,
             "write_in": r.get("write_in") or None,
+            "county": r.get("county") or None,
+            "identity_scope": r.get("identity_scope") or None,
             "source_url": source_url,
             "scraped_at": scraped_at,
         }
@@ -691,3 +693,121 @@ def _header_cell_text(cell) -> str:
     (grid filter rows put every filter option in the header cell)."""
     parts = cell.xpath(".//text()[not(ancestor::select) and not(ancestor::option) and not(ancestor::script)]").getall()
     return " ".join(" ".join(parts).split())
+
+
+# Minnesota's county IDs (1-87) in its own numbering, which is FIPS order:
+# "McLeod" sorts as "MacLeod" and "St. Louis" as "Saint Louis" (43 and 69), so
+# this is NOT a plain alphabetical list. 88 means statewide / multi-county.
+MN_COUNTIES = [
+    'Aitkin County', 'Anoka County', 'Becker County', 'Beltrami County', 'Benton County',
+    'Big Stone County', 'Blue Earth County', 'Brown County', 'Carlton County', 'Carver County',
+    'Cass County', 'Chippewa County', 'Chisago County', 'Clay County', 'Clearwater County',
+    'Cook County', 'Cottonwood County', 'Crow Wing County', 'Dakota County', 'Dodge County',
+    'Douglas County', 'Faribault County', 'Fillmore County', 'Freeborn County', 'Goodhue County',
+    'Grant County', 'Hennepin County', 'Houston County', 'Hubbard County', 'Isanti County',
+    'Itasca County', 'Jackson County', 'Kanabec County', 'Kandiyohi County', 'Kittson County',
+    'Koochiching County', 'Lac qui Parle County', 'Lake County', 'Lake of the Woods County',
+    'Le Sueur County', 'Lincoln County', 'Lyon County', 'McLeod County', 'Mahnomen County',
+    'Marshall County', 'Martin County', 'Meeker County', 'Mille Lacs County', 'Morrison County',
+    'Mower County', 'Murray County', 'Nicollet County', 'Nobles County', 'Norman County',
+    'Olmsted County', 'Otter Tail County', 'Pennington County', 'Pine County', 'Pipestone County',
+    'Polk County', 'Pope County', 'Ramsey County', 'Red Lake County', 'Redwood County',
+    'Renville County', 'Rice County', 'Rock County', 'Roseau County', 'St. Louis County',
+    'Scott County', 'Sherburne County', 'Sibley County', 'Stearns County', 'Steele County',
+    'Stevens County', 'Swift County', 'Todd County', 'Traverse County', 'Wabasha County',
+    'Wadena County', 'Waseca County', 'Washington County', 'Watonwan County', 'Wilkin County',
+    'Winona County', 'Wright County', 'Yellow Medicine County',
+]
+COUNTY_ID_LISTS = {"MN": MN_COUNTIES}
+
+
+"""
+Description: Parses a delimited text file with no header row, whose
+    columns are known by position (Minnesota's candidate "media files":
+    semicolon-separated ASCII, layout in /Media/MediaFileFormat.txt).
+Param[in] content:  The file's bytes
+Param[in] config:   {
+        "delimiter": ";",
+        "columns": {field: 0-based column index}, fields as elsewhere
+            (candidate_name, office, party, website, filer_id, ...),
+        "county_id_column": index of a county ID column (optional),
+        "county_ids": key into COUNTY_ID_LISTS ("MN"),
+        "statewide_county_ids": ["88"]: IDs meaning statewide/multi-county,
+        "office_level": level for every row (optional),
+        "office_level_county": level for rows with a county (optional),
+        "min_columns": rows with fewer columns are skipped (default: the
+            highest configured index + 1)
+    }
+Param[out] records: dicts with office_level, office, candidate_name, party,
+    website, file_date, filer_id, status, write_in, county (county name for
+    county-specific rows, else "")
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def parse_delimited(content: bytes, config: dict) -> list:
+    import csv as _csv
+    import io as _io
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    columns = config["columns"]
+    county_col = config.get("county_id_column")
+    names = COUNTY_ID_LISTS.get(config.get("county_ids") or "", [])
+    statewide = {str(c) for c in config.get("statewide_county_ids") or []}
+    needed = config.get("min_columns") or (max(list(columns.values()) + [county_col or 0]) + 1)
+    records = []
+    reader = _csv.reader(_io.StringIO(text), delimiter=config.get("delimiter", ";"))
+    for row in reader:
+        cells = [" ".join(c.split()) for c in row]
+        if len(cells) < needed or not any(cells):
+            continue
+
+        def value(field):
+            idx = columns.get(field)
+            return cells[idx] if idx is not None and idx < len(cells) else ""
+
+        name = value("candidate_name")
+        if not name:
+            continue
+        county = ""
+        if county_col is not None and county_col < len(cells):
+            cid = cells[county_col].lstrip("0") or "0"
+            if cid not in statewide and cid.isdigit() and 1 <= int(cid) <= len(names):
+                county = names[int(cid) - 1]
+        records.append({
+            "office_level": value("office_level") or (config.get("office_level_county") if county else None)
+                            or config.get("office_level", ""),
+            "office": value("office"), "candidate_name": name, "party": value("party"),
+            "website": value("website"), "file_date": value("file_date"), "filer_id": value("filer_id"),
+            "status": value("status"), "write_in": "", "county": county,
+        })
+    return records
+
+
+"""
+Description: For statewide lists that also carry county and local races
+    (Minnesota's files): a row with a county gets its office prefixed
+    "<County>: <office>" (unless the office already names the county) and an
+    identity_scope of "<State>/<County>", the same rule county_runner.py
+    applies to Texas and Ohio. So the same candidate name in two counties'
+    races stays two people, and county races group by county on the website.
+Param[in] records:  Parsed rows with a "county" key ("" = statewide)
+Param[in] state:    Full state name
+Param[out] records: The same rows, updated in place and returned
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def apply_county_scope(records: list, state: str) -> list:
+    for r in records:
+        county = r.get("county") or ""
+        if not county:
+            continue
+        short = re.sub(r"\s+County$", "", county)
+        office = r.get("office") or "Unknown Office"
+        if not re.search(rf"\b{re.escape(short)}\b", office, re.I):
+            r["office"] = f"{county}: {office}"
+        r["identity_scope"] = f"{state}/{county}"
+    return records

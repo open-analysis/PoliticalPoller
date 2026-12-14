@@ -7,7 +7,9 @@ import site_configs as sc
 
 
 def test_browser_sites_declare_how_to_recognise_a_solved_page():
-    assert esc.ELECTION_SITE_CONFIGS["mn"]["ready_selector"] == "table"
+    # Minnesota's search form is itself built from <table>s, so "table" would
+    # mean "solved" before anything loaded; its download link is the signal.
+    assert esc.ELECTION_SITE_CONFIGS["mn"]["ready_selector"] == "#ctl00_ContentPlaceHolder1_lbStateMediaFile"
 
 
 class TestLookups:

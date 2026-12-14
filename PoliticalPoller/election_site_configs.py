@@ -50,6 +50,9 @@ LLM: claude-sonnet-5
 #                 candidate filing before this date; the state check doesn't
 #                 count its between-cycles answers as failures and the
 #                 all-states run skips it until then.
+#   browser_downloads (optional, with requires_browser) list of {"name",
+#                 "click": CSS of a download link, "parser": parse_delimited()
+#                 config}: the list comes as files behind postback links (MN).
 #   block_markers (optional) case-insensitive substrings that mark this site's
 #                 bot-protection page (default "captcha", "radware").
 #   postback_paging  (optional) {} or {"pager_selector": CSS, "max_pages": N};
@@ -104,17 +107,49 @@ ELECTION_SITE_CONFIGS = {
         "state": "Minnesota",
         "allowed_domains": ["candidates.sos.mn.gov"],
         "start_urls": ["https://candidates.sos.mn.gov/"],
-        # Confirmed bot-protected in practice (see site_reader.py's
-        # CAPTCHA-handling fetch functions) -- must go through the
-        # browser-automation path, not this Scrapy spider directly.
+        # Bot-protected (Radware/perfdrive): only the persistent browser gets in.
         "requires_browser": True,
+        # Seen Dec 2026: the start page is a search FORM, not a list. Its layout
+        # is built from <table>s, so "table" can't mean "the page has loaded";
+        # wait for the download link instead.
+        "ready_selector": "#ctl00_ContentPlaceHolder1_lbStateMediaFile",
+        # The full lists are "Downloadable Text Files" behind __doPostBack links:
+        # semicolon-separated ASCII, no header row, layout published at
+        # /Media/MediaFileFormat.txt (read Nov 2026; the site says it may change
+        # until election day). Column indexes below are 0-based.
+        "browser_downloads": [
+            {
+                "name": "federal_state_county",
+                "click": "#ctl00_ContentPlaceHolder1_lbStateMediaFile",
+                # 1 Office ID; 2 Candidate Name; 3 Office ID; 4 Office Title; 5 County ID
+                # (88 = statewide or multi-county); 6 Party Abbreviation; 7-10 residence;
+                # 11-14 campaign address; 15 phone; 16 website; 17 email; 18-20 running mate.
+                "parser": {"delimiter": ";", "columns": {"candidate_name": 1, "office": 3, "party": 5,
+                                                         "website": 15},
+                           "county_id_column": 4, "county_ids": "MN", "statewide_county_ids": ["88"],
+                           "office_level": "State & Federal", "office_level_county": "County"},
+            },
+            {
+                "name": "local",
+                "click": "#ctl00_ContentPlaceHolder1_lbLocalMediaFile",
+                # 1 Office Code; 2 Candidate Name; 3 Office ID; 4 Office Title; 5 County ID;
+                # 6 MCD FIPS; 7 School District Number; 8 Party (always NP); 9-16 addresses;
+                # 17 phone; 18 website; 19 email.
+                "parser": {"delimiter": ";", "columns": {"candidate_name": 1, "office": 3, "party": 7,
+                                                         "website": 17},
+                           "county_id_column": 4, "county_ids": "MN", "statewide_county_ids": ["88"],
+                           "office_level": "Local"},
+            },
+        ],
+        # The old results-page parser, kept for a results page saved by hand.
         "table_parser": "colspan_hierarchy",
-        # Empty dict -> use parse_colspan_hierarchy_table's defaults,
-        # which already match MN's markup (see election_table_parsers.py).
         "table_parser_config": {},
-        "ready_selector": "table",
         "verification": "layout_observed",
-        "notes": "Bot-protected (CAPTCHA); run through the browser path. Includes county and local races.",
+        "notes": ("Bot-protected (CAPTCHA); run through the browser path (solve once with --headed). "
+                  "Reads the two downloadable files: federal/state/county offices and local offices "
+                  "(municipal, school district, hospital district). County and local races are scoped to "
+                  "their county like Texas and Ohio. The file layout lists \"Office ID\" twice (fields 1 "
+                  "and 3); if field 1 turns out to be a candidate ID, map it to filer_id."),
     },
 
     # ------------------------------------------------------------------

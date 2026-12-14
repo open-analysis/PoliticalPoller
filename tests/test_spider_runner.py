@@ -106,7 +106,18 @@ class TestRunElectionSpider:
         with pytest.raises(RuntimeError, match="did not finish"):
             sr.run_election_spider("example_open_state", project_dir=PKG)
 
-    def test_browser_path_for_protected_sites(self, monkeypatch, mn_html):
+    @pytest.fixture
+    def mn_results_page_config(self, monkeypatch):
+        """Minnesota as a site whose list IS the page (the generic browser path);
+        the real config now downloads files instead (see TestBrowserDownloads)."""
+        import election_site_configs as esc
+        config = dict(esc.ELECTION_SITE_CONFIGS["mn"])
+        config.pop("browser_downloads")
+        config["ready_selector"] = "table"
+        monkeypatch.setitem(esc.ELECTION_SITE_CONFIGS, "mn", config)
+        return config
+
+    def test_browser_path_for_protected_sites(self, monkeypatch, mn_html, mn_results_page_config):
         seen = {}
 
         def fake_fetch(url, headless=True, **kw):
@@ -122,7 +133,8 @@ class TestRunElectionSpider:
         assert all(r["site"] == "mn" and r["state"] == "Minnesota" and r["scraped_at"] for r in got)
 
     @pytest.mark.parametrize("override,expected", [(None, "table"), ("div#results", "div#results")])
-    def test_the_sites_ready_selector_is_passed_to_the_browser(self, monkeypatch, mn_html, override, expected):
+    def test_the_sites_ready_selector_is_passed_to_the_browser(self, monkeypatch, mn_html, override, expected,
+                                                               mn_results_page_config):
         import election_site_configs as esc
         seen = {}
 
@@ -160,7 +172,8 @@ class TestRunElectionSpider:
         sr.run_election_spider("example_open_state", project_dir=PKG)
         assert capsys.readouterr().err == ""
 
-    def test_an_empty_browser_page_warns_with_its_title_and_table_count(self, monkeypatch, capsys):
+    def test_an_empty_browser_page_warns_with_its_title_and_table_count(self, monkeypatch, capsys,
+                                                                        mn_results_page_config):
         html = "<html><head><title>Access denied</title></head><body>no tables</body></html>"
         monkeypatch.setattr(sr, "fetch_soup_persistent_browser", lambda *a, **k: BeautifulSoup(html, "html.parser"))
         assert sr.run_election_spider("mn", project_dir=PKG) == []

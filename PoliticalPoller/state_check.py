@@ -414,6 +414,80 @@ def check_page(config: dict, fetched: dict, today: date) -> dict:
 
 
 """
+Description: Checks a site whose lists are files behind download links
+    (config "browser_downloads", Minnesota): gets past the bot check in the
+    browser, downloads every file, parses each with its column layout, and
+    rates each file like a page.
+Param[in] site, config, today, headless, save_dir:  As check_site()
+Param[in] fetch_fn:  Injected for tests; defaults to
+    utils.fetch_downloads_persistent_browser
+Param[out] result:   Same keys as check_site()
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def check_browser_downloads(site: str, config: dict, today: date, headless: bool = True, save_dir: str = None,
+                            fetch_fn=None) -> dict:
+    from election_table_parsers import apply_county_scope, parse_delimited
+    url = config["start_urls"][0]
+    specs = config["browser_downloads"]
+    if not headless:
+        print(f"  {site}: opening a browser window for {url} -- complete any check or CAPTCHA there; "
+              "it downloads the candidate files and closes by itself.", flush=True)
+    pages, files, error = [], {}, None
+    try:
+        if fetch_fn is None:
+            from utils import fetch_downloads_persistent_browser as fetch_fn
+        files = fetch_fn(url, [{"name": d["name"], "click": d["click"]} for d in specs], headless=headless,
+                         ready_selector=config.get("ready_selector", "table"),
+                         block_markers=config.get("block_markers"))
+    except Exception as e:
+        error = f"browser: {type(e).__name__}: {e}"
+        seen = getattr(e, "html", "") or ""
+        page = check_page(config, {"status": 200 if seen else None, "url": url, "text": seen,
+                                   "content": seen.encode(), "error": error, "robots_blocked": False}, today)
+        if page["status"] == "EMPTY":
+            page["status"] = "HTTP_ERROR"  # the form page itself never has the list
+        if save_dir and seen:
+            os.makedirs(save_dir, exist_ok=True)
+            page["saved_html"] = os.path.join(save_dir, f"{site}_00.html")
+            with open(page["saved_html"], "w", encoding="utf-8") as f:
+                f.write(seen)
+        pages.append(page)
+    for i, spec in enumerate(specs):
+        if error:
+            break
+        got = files.get(spec["name"])
+        page = {"url": f"{url}#{spec['name']}", "http_status": 200 if got else None, "records": 0,
+                "with_office": 0, "with_party": 0, "title": (got or {}).get("filename", ""), "tables": 0,
+                "headers_seen": [], "sample": [], "election": None, "election_options": [],
+                "page_size_select": None, "incomplete": None, "error": None, "via_browser": True}
+        if not got:
+            page.update(status="HTTP_ERROR", error=f"the {spec['name']!r} download was not received")
+        else:
+            records = apply_county_scope(parse_delimited(got["content"], spec["parser"]), config.get("state", ""))
+            page.update(records=len(records), sample=records[:3],
+                        with_office=sum(1 for r in records if r.get("office")),
+                        with_party=sum(1 for r in records if r.get("party")),
+                        status="OK" if records else "EMPTY")
+            if not records:
+                page["error"] = ("the file parsed to nothing: its column layout may have changed "
+                                 "(compare the site's file format description with the config)")
+            if save_dir:
+                os.makedirs(save_dir, exist_ok=True)
+                page["saved_html"] = os.path.join(save_dir, f"{site}_{i:02d}_{spec['name']}.txt")
+                with open(page["saved_html"], "wb") as f:
+                    f.write(got["content"])
+        pages.append(page)
+    status, problems = summarize_pages(pages)
+    if error:
+        problems.insert(0, f"Could not get the files: {error}")
+    return {"site": site, "state": config.get("state", ""), "kind": "html", "status": status, "stale": False,
+            "election_chosen": None, "records": sum(p["records"] for p in pages), "urls_checked": len(pages),
+            "urls_total": len(specs), "problems": problems, "pages": pages,
+            "verification": config.get("verification")}
+
+
+"""
 Description: Rolls a site's page results up into one status and a list of
     plain-English problems with what to do about each.
 Param[in] pages:   check_page() results for every start URL
@@ -494,10 +568,13 @@ LLM: claude-opus-5.5
 """
 def check_site(site: str, fetcher, today: date = None, max_urls: int = None,
                browser_fallback: bool = False, headless: bool = True, save_dir: str = None,
-               browser_fetch_fn=None) -> dict:
+               browser_fetch_fn=None, browser_downloads_fn=None) -> dict:
     today = today or date.today()
     browser_fetch_fn = browser_fetch_fn or browser_fetch
     config = get_election_site_config(site)  # also resolves county sub-sites ("tx_harris")
+    if config.get("requires_browser") and config.get("browser_downloads"):
+        return check_browser_downloads(site, config, today=today, headless=headless, save_dir=save_dir,
+                                       fetch_fn=browser_downloads_fn)
     urls = list(config["start_urls"])
     ready = config.get("ready_selector", "table")
     chosen = None

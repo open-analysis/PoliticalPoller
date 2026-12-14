@@ -217,6 +217,56 @@ def _page_title(page) -> str:
 
 
 """
+Description: Opens `url` in a page and gets it to the point where
+    ready_selector is showing: waits out interstitials (_settle), and in a
+    headed run waits for a human to solve any check. Shared by every
+    persistent-browser fetch.
+Param[in] page:  A Playwright page from the persistent context
+Param[in] url, headless, ready_selector, block_markers, settle_seconds,
+    manual_wait_seconds:  As fetch_soup_persistent_browser
+Param[out] None; raises BrowserFetchError / BrowserTimeoutError
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def _reach_page(page, url: str, headless: bool, ready_selector: str, block_markers, settle_seconds: int,
+                manual_wait_seconds: int) -> None:
+    expected_host = urlparse(url).hostname or ""
+    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+    state = _settle(page, expected_host, ready_selector, block_markers, settle_seconds)
+    if state != "ready":
+        if headless:
+            reason = ("a CAPTCHA/bot check" if state == "blocked"
+                      else f"no {ready_selector!r} after {settle_seconds}s")
+            raise BrowserFetchError(
+                f"Blocked ({reason}), and running headless so there's no window to "
+                "solve it in. Re-run with headless=False (--headed) once to solve it manually -- "
+                "the persistent profile will then keep working (including headless=True) until "
+                "the session expires again.",
+                html=_safe_content(page), url=page.url, title=_page_title(page))
+
+        print(f"The page at {url} hasn't shown the candidate list yet"
+              + (" (it's showing a CAPTCHA/bot check)" if state == "blocked" else "")
+              + ". Complete any check in the browser window; it closes by itself once the list "
+                f"loads (waiting up to {manual_wait_seconds // 60} min).", flush=True)
+        waited = 0
+        last_message_at = 0
+        while waited < manual_wait_seconds:
+            if _looks_solved(page, expected_host, ready_selector, block_markers):
+                print("Looks solved! Continuing...")
+                break
+            if waited - last_message_at >= 15:
+                print(f"  ...still waiting ({waited}s elapsed; page title {_page_title(page)!r})")
+                last_message_at = waited
+            time.sleep(1)
+            waited += 1
+        else:
+            raise BrowserTimeoutError(
+                f"Gave up after {manual_wait_seconds}s without detecting "
+                "a solved page.", html=_safe_content(page), url=page.url, title=_page_title(page))
+
+
+"""
 Description: Watches a freshly loaded page until it settles: the list is
     there ("ready"), a block page is showing ("blocked"), or neither after
     settle_seconds ("unknown" -- e.g. a "verifying your browser" interstitial
@@ -301,39 +351,7 @@ def fetch_soup_persistent_browser(
             stealth.apply_stealth_sync(context)
 
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-
-            state = _settle(page, expected_host, ready_selector, block_markers, settle_seconds)
-            if state != "ready":
-                if headless:
-                    reason = ("a CAPTCHA/bot check" if state == "blocked"
-                              else f"no {ready_selector!r} after {settle_seconds}s")
-                    raise BrowserFetchError(
-                        f"Blocked ({reason}), and running headless so there's no window to "
-                        "solve it in. Re-run with headless=False (--headed) once to solve it manually -- "
-                        "the persistent profile will then keep working (including headless=True) until "
-                        "the session expires again.",
-                        html=_safe_content(page), url=page.url, title=_page_title(page))
-
-                print(f"The page at {url} hasn't shown the candidate list yet"
-                      + (" (it's showing a CAPTCHA/bot check)" if state == "blocked" else "")
-                      + ". Complete any check in the browser window; it closes by itself once the list "
-                        f"loads (waiting up to {manual_wait_seconds // 60} min).", flush=True)
-                waited = 0
-                last_message_at = 0
-                while waited < manual_wait_seconds:
-                    if _looks_solved(page, expected_host, ready_selector, block_markers):
-                        print("Looks solved! Continuing...")
-                        break
-                    if waited - last_message_at >= 15:
-                        print(f"  ...still waiting ({waited}s elapsed; page title {_page_title(page)!r})")
-                        last_message_at = waited
-                    time.sleep(1)
-                    waited += 1
-                else:
-                    raise BrowserTimeoutError(
-                        f"Gave up after {manual_wait_seconds}s without detecting "
-                        "a solved page.", html=_safe_content(page), url=page.url, title=_page_title(page))
+            _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds, manual_wait_seconds)
             content = _safe_content(page)
         except BrowserFetchError:
             raise
@@ -622,5 +640,63 @@ def fetch_persistent_browser_raw(url: str, user_data_dir: str = DEFAULT_PROFILE_
             return {"status": status, "url": page.url, "text": content, "content": content.encode(),
                     "content_type": "text/html", "error": None if status < 400 else f"HTTP {status}",
                     "robots_blocked": False}
+        finally:
+            context.close()
+
+
+"""
+Description: Gets files a site only hands out from a button or postback
+    link (Minnesota's "Downloadable Text Files" are __doPostBack links, not
+    URLs). Opens `url` in the persistent browser, gets past any bot check
+    exactly like fetch_soup_persistent_browser(), then clicks each link and
+    captures the download it starts.
+Param[in] url:        The page with the download links
+Param[in] downloads:  List of {"name": key for the result, "click": CSS
+    selector of the link/button}
+Param[in] user_data_dir, headless, ready_selector, block_markers,
+    settle_seconds, manual_wait_seconds:  As fetch_soup_persistent_browser;
+    ready_selector should be something only the real page has (a download
+    link), never just "table"
+Param[in] download_timeout:  Seconds to wait for each download to start
+Param[out] files:     {name: {"content": bytes, "filename": suggested name}}
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def fetch_downloads_persistent_browser(
+    url: str,
+    downloads: list,
+    user_data_dir: str = DEFAULT_PROFILE_DIR,
+    headless: bool = True,
+    ready_selector: str = "table",
+    block_markers=None,
+    settle_seconds: int = 20,
+    manual_wait_seconds: int = 600,
+    download_timeout: int = 120,
+) -> dict:
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(user_data_dir, headless=headless, accept_downloads=True,
+                                                       viewport={"width": 1920, "height": 1080})
+        try:
+            Stealth().apply_stealth_sync(context)
+            page = context.pages[0] if context.pages else context.new_page()
+            _reach_page(page, url, headless, ready_selector, block_markers, settle_seconds, manual_wait_seconds)
+            files = {}
+            for item in downloads:
+                try:
+                    with page.expect_download(timeout=download_timeout * 1000) as info:
+                        page.click(item["click"])
+                    download = info.value
+                    with open(download.path(), "rb") as f:
+                        files[item["name"]] = {"content": f.read(), "filename": download.suggested_filename}
+                except Exception as e:
+                    raise BrowserFetchError(
+                        f"Clicking {item['click']!r} did not start a download ({type(e).__name__}: {e}). "
+                        "The site may have changed the link.", html=_safe_content(page), url=page.url,
+                        title=_page_title(page)) from e
+            return files
+        except BrowserFetchError:
+            raise
+        except Exception as e:
+            raise BrowserFetchError(f"{type(e).__name__}: {e}") from e
         finally:
             context.close()

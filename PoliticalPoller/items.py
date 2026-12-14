@@ -47,5 +47,7 @@ class ElectionCandidateItem(scrapy.Item):
     filer_id = scrapy.Field()         # site-issued candidate/filer ID, if the site exposes one
     status = scrapy.Field()           # e.g. Active / Withdrawn / Qualified, if the site shows one
     write_in = scrapy.Field()         # the site's write-in marker (e.g. "Yes"), if it has a column for it
+    county = scrapy.Field()           # county of a county-specific race on a statewide list (MN), else None
+    identity_scope = scrapy.Field()   # what identity is scoped to: "<State>/<County>" for county races, else None
     source_url = scrapy.Field()
     scraped_at = scrapy.Field()       # ISO timestamp, set in the spider

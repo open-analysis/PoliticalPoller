@@ -451,3 +451,62 @@ class TestPersistentBrowserSettling:
         page = state_check.check_page({"table_parser": "colspan_hierarchy", "table_parser_config": {}}, got,
                                       __import__("datetime").date(2026, 12, 13))
         assert page["status"] == "BLOCKED"
+
+
+class TestBrowserDownloads:
+    """fetch_downloads_persistent_browser: get past the check, click each link, keep each file."""
+
+    FORM = "<html><table><tr><td><a id='state'>State file</a><a id='local'>Local file</a></td></tr></table></html>"
+
+    def _run(self, browser, tmp_path, steps, missing=()):
+        state, _ = browser(steps, headless=False)
+        page = state["page"]
+
+        class Download:
+            def __init__(self, name):
+                self.path_ = tmp_path / f"{name}.txt"
+                self.path_.write_bytes(f"{name};data".encode())
+                self.suggested_filename = f"{name}.txt"
+
+            def path(self):
+                return str(self.path_)
+
+        class Expect:
+            def __init__(self):
+                self.value = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        clicks = []
+
+        def expect_download(timeout=None):
+            holder = Expect()
+            page._pending = holder
+            return holder
+
+        def click(selector):
+            clicks.append(selector)
+            if selector.lstrip("#") in missing:
+                raise Exception("Timeout 120000ms exceeded while waiting for event \"download\"")
+            page._pending.value = Download(selector.lstrip("#"))
+
+        page.expect_download, page.click = expect_download, click
+        items = [{"name": "state", "click": "#state"}, {"name": "local", "click": "#local"}]
+        return state, clicks, (lambda: utils.fetch_downloads_persistent_browser(
+            MN, items, headless=False, ready_selector="#state", settle_seconds=1))
+
+    def test_files_are_downloaded_after_the_check(self, browser, tmp_path):
+        state, clicks, run = self._run(browser, tmp_path, [(MN, CAPTCHA), (MN, self.FORM)])
+        files = run()
+        assert clicks == ["#state", "#local"] and files["local"]["content"] == b"local;data"
+        assert state["context"].closed and state["launch"]["accept_downloads"] is True
+
+    def test_a_link_that_starts_no_download_is_explained(self, browser, tmp_path):
+        state, clicks, run = self._run(browser, tmp_path, [(MN, self.FORM)], missing={"local"})
+        with pytest.raises(utils.BrowserFetchError, match="did not start a download") as info:
+            run()
+        assert "State file" in info.value.html and state["context"].closed
