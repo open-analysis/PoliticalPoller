@@ -1,0 +1,30 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<h1>Records to review</h1>
+{% if flags %}
+<p class="lede">
+  {{ flags|length }} open flag{{ '' if flags|length == 1 else 's' }}. These are places where the scraper was not sure two
+  filings belong to the same person (a party or website change, a long gap between cycles, a same-name split). Nothing is
+  merged or deleted because of a flag; dismiss one after checking with
+  <code>python3 PoliticalPoller/cli.py review -s &lt;site&gt; --dismiss &lt;flag id&gt; --note "..."</code>.
+</p>
+<div class="table-scroll">
+<table class="grid">
+  <thead><tr><th>State</th><th>Kind</th><th>Detail</th><th>Raised</th><th>Flag id</th></tr></thead>
+  <tbody>
+  {% for f in flags %}
+    <tr>
+      <td><a href="{{ request.rel_url('state', site=f.site) }}">{{ f.state }}</a></td>
+      <td><span class="tag">{{ f.kind }}</span></td>
+      <td>{% if f.candidate_id %}<a href="{{ request.rel_url('candidate', site=f.site, cid=f.candidate_id) }}">{{ f.detail }}</a>{% else %}{{ f.detail }}{% endif %}</td>
+      <td>{{ f.raised or '–' }}</td>
+      <td><code>{{ f.flag_id }}</code></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty"><p><strong>Nothing to review.</strong></p><p>No open review flags in the saved data.</p></div>
+{% endif %}
+{% endblock %}

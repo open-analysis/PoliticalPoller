@@ -1,0 +1,14 @@
+# Runtime dependencies (pinned to the versions the test suite last passed with).
+# Install: pip3 install -r requirements.txt && playwright install chromium
+requests==2.34.2
+beautifulsoup4==4.15.0
+parsel==1.12.1
+Scrapy==2.20.0
+playwright==1.66.0
+playwright-stealth==2.0.3
+# Document states (PDF / XLSX candidate lists)
+pdfplumber==0.11.11
+openpyxl==3.1.5
+# Website (web/build_site.py)
+pyramid==2.1
+pyramid_jinja2==2.11

@@ -240,6 +240,7 @@ DEFAULT_HEADER_ALIASES = {
     "file_date": ["petition filing date", "filing date", "date filed", "file date", "filed"],
     "filer_id": ["filer id", "candidate id", "id number"],
     "status": ["election status", "qualification status", "status"],
+    "write_in": ["write-in", "write in", "writein"],
 }
 
 
@@ -281,6 +282,20 @@ def _map_columns(texts: list, aliases: dict) -> dict:
     return mapping
 
 
+_PARTY_IN_NAME_RE = re.compile(r"\s*\(([A-Za-z]{2,5})\)\s*(?:,\s*(incumbent))?\s*$", re.I)
+
+
+def _split_party_from_name(name: str):
+    """Splits a trailing party code off a name cell, e.g.
+    "Moody, Ashley (REP), Incumbent" -> ("Moody, Ashley", "REP")
+    (Florida writes names this way). Returns (name, party); party is "" when
+    there is none."""
+    match = _PARTY_IN_NAME_RE.search(name)
+    if not match:
+        return name, ""
+    return name[:match.start()].strip().rstrip(","), match.group(1).upper()
+
+
 def parse_header_table(selector: Selector, config: dict) -> list:
     """Parses candidate tables whose columns are identified by their HEADER
     TEXT instead of by position, so it keeps working when a site reorders or
@@ -315,6 +330,20 @@ def parse_header_table(selector: Selector, config: dict) -> list:
         name_first_line  True: keep only the first line of the name cell as the
                          candidate name. For sites (e.g. Illinois) whose name cell
                          also holds the mailing address after <br> tags
+        office_heading_xpath  XPath, relative to each table, to the heading
+                         that names its office when the office sits OUTSIDE the
+                         table (Florida: a bold line before each table), e.g.
+                         "preceding::*[self::b or self::strong][1]". Used with
+                         group_rows="office"
+        website_in_name_cell  True: with no website column, take the first
+                         http(s) link in the name cell (Delaware)
+        party_heading_xpath  XPath, relative to each table, to a label naming
+                         the party of every candidate in it (Missouri: an italic
+                         party name above each table)
+        party_in_name    True: split a trailing "(REP)" party code off the name
+        filer_id_href_regex  regex with one group, matched against the links
+                         in the name cell, giving the site's candidate id
+                         (Florida: r"account=(\\d+)")
     Param[out] records: dicts with office_level, office, candidate_name,
         party, website, file_date, filer_id, status
     LLM: claude-sonnet-5.5
@@ -325,7 +354,7 @@ def parse_header_table(selector: Selector, config: dict) -> list:
     skip_names = {n.lower() for n in config.get("skip_names") or []}
     min_matches = config.get("min_header_matches", 2)
 
-    records, columns, group_value = [], None, None
+    records, columns, group_value, table_party, table_group = [], None, None, "", ""
     for table in selector.css(config.get("table_selector", "table")):
         # A table nested inside another (a pager, a layout wrapper) must find
         # its own header; it never inherits the outer table's columns.
@@ -333,6 +362,18 @@ def parse_header_table(selector: Selector, config: dict) -> list:
         nested = bool(table.xpath("ancestor::table"))
         if nested:
             saved_columns, columns = columns, None
+        heading_xpath = config.get("office_heading_xpath")
+        if heading_xpath and not nested:
+            heading = table.xpath(heading_xpath)
+            table_group = _cell_plain_text(heading[0]) if heading else ""
+        elif not nested:
+            table_group = ""
+        party_xpath = config.get("party_heading_xpath")
+        if party_xpath and not nested:
+            heading = table.xpath(party_xpath)
+            table_party = _cell_plain_text(heading[0]) if heading else ""
+        elif not nested:
+            table_party = ""
         for row in table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
             cells = _row_cells(row)
             if not cells:
@@ -367,11 +408,26 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                     first = cells[name_idx].xpath("(.//text()[normalize-space()])[1]").get()
                     if first:
                         name = " ".join(first.split())
+            name = re.sub(r"\s+,", ",", name)
+            party_from_name = ""
+            if config.get("party_in_name"):
+                name, party_from_name = _split_party_from_name(name)
             if not name or name.lower() in skip_names:
                 continue
 
-            level = value("office_level") or (group_value if group_field == "office_level" else "")
-            office = value("office") or (group_value if group_field == "office" else "")
+            filer_id = value("filer_id")
+            href_regex = config.get("filer_id_href_regex")
+            if href_regex and not filer_id:
+                name_idx = columns.get("candidate_name")
+                for href in cells[name_idx].xpath(".//a/@href").getall() if name_idx is not None else []:
+                    m = re.search(href_regex, href)
+                    if m:
+                        filer_id = m.group(1)
+                        break
+
+            group = group_value or table_group
+            level = value("office_level") or ((group or "") if group_field == "office_level" else "")
+            office = value("office") or ((group or "") if group_field == "office" else "")
             district = value("district")
             if district and district.lower() not in (level.lower(), office.lower()):
                 office = f"{office} ({district})" if office else district
@@ -386,16 +442,23 @@ def parse_header_table(selector: Selector, config: dict) -> list:
                     website = href.strip()
                 else:
                     website = texts[idx]
+            elif config.get("website_in_name_cell"):
+                name_idx = columns.get("candidate_name")
+                for href in cells[name_idx].xpath(".//a/@href").getall() if name_idx is not None else []:
+                    if href.strip().lower().startswith(("http://", "https://")):
+                        website = href.strip()
+                        break
 
             records.append({
                 "office_level": level,
                 "office": office,
                 "candidate_name": name,
-                "party": value("party"),
+                "party": value("party") or party_from_name or table_party,
                 "website": website,
                 "file_date": value("file_date"),
-                "filer_id": value("filer_id"),
+                "filer_id": filer_id,
                 "status": value("status"),
+                "write_in": value("write_in"),
             })
         if nested and columns is None:
             columns = saved_columns
@@ -457,8 +520,86 @@ def build_candidate_records(records: list, site: str, state: str, source_url: st
             "file_date": r.get("file_date"),
             "filer_id": r.get("filer_id") or None,
             "status": r.get("status") or None,
+            "write_in": r.get("write_in") or None,
             "source_url": source_url,
             "scraped_at": scraped_at,
         }
         for r in records
     ]
+
+"""
+Description: The header_table logic for rows that are already plain lists
+    of cell strings -- what a PDF table extractor or a spreadsheet gives --
+    so document states (document_reader.py) map columns by header text the
+    same way the HTML states do. A row is the header row when at least
+    `min_header_matches` cells match known labels and one is the name; a
+    row with a single non-empty cell is a group row (an office heading when
+    group_rows="office"); other rows under a header are candidates.
+Param[in] rows:    Iterable of lists of cell values (None/"" allowed)
+Param[in] config:  Same keys as parse_header_table() (header_aliases,
+    group_rows, skip_office_patterns, skip_names, min_header_matches,
+    name_first_line), plus name_parts: field names (e.g. ["first_name",
+    "last_name"], each given labels in header_aliases) joined in order to
+    make the name, for lists that split it across columns (Maryland)
+Param[out] records: dicts with office_level, office, candidate_name, party,
+    website, file_date, filer_id, status
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def parse_rows(rows, config: dict) -> list:
+    config = config or {}
+    aliases = {**DEFAULT_HEADER_ALIASES, **(config.get("header_aliases") or {})}
+    group_field = config.get("group_rows")
+    skip_patterns = [re.compile(p, re.I) for p in config.get("skip_office_patterns") or []]
+    skip_names = {n.lower() for n in config.get("skip_names") or []}
+    min_matches = config.get("min_header_matches", 2)
+
+    name_parts = list(config.get("name_parts") or [])
+    records, columns, group_value = [], None, None
+    for row in rows:
+        raw = ["" if c is None else str(c) for c in row]
+        texts = [" ".join(c.split()) for c in raw]
+        if not any(texts):
+            continue
+        mapping = _map_columns(texts, aliases)
+        has_name = "candidate_name" in mapping or (name_parts and all(f in mapping for f in name_parts))
+        if len(mapping) >= min_matches and has_name:
+            columns = mapping
+            continue
+        if columns is None:
+            continue
+        def value(field):
+            idx = columns.get(field)
+            return texts[idx] if idx is not None and idx < len(texts) else ""
+
+        non_empty = [t for t in texts if t]
+        if "candidate_name" in columns:
+            name = value("candidate_name")
+        else:
+            name = " ".join(value(f) for f in name_parts if value(f))
+        # One filled cell in a wide row is a heading ("Governor"), even when it
+        # sits in the name column, as merged PDF heading rows usually do.
+        if len(non_empty) == 1 and (not name or (group_field and len(texts) >= 3)):
+            if group_field:
+                group_value = non_empty[0]
+            continue
+
+        if config.get("name_first_line"):
+            idx = columns["candidate_name"]
+            lines = [ln.strip() for ln in raw[idx].splitlines() if ln.strip()] if idx < len(raw) else []
+            name = lines[0] if lines else name
+        if not name or name.lower() in skip_names:
+            continue
+        level = value("office_level") or (group_value if group_field == "office_level" else "")
+        office = value("office") or (group_value if group_field == "office" else "")
+        district = value("district")
+        if district and district.lower() not in (level.lower(), office.lower()):
+            office = f"{office} ({district})" if office else district
+        if any(p.search(office) for p in skip_patterns):
+            continue
+        records.append({
+            "office_level": level, "office": office, "candidate_name": name,
+            "party": value("party"), "website": value("website"), "file_date": value("file_date"),
+            "filer_id": value("filer_id"), "status": value("status"), "write_in": value("write_in"),
+        })
+    return records

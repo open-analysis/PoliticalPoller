@@ -44,3 +44,8 @@ code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 [hidden] { display: none !important; }
 .table-scroll { overflow-x: auto; }
 @media (max-width: 40rem) { dl { grid-template-columns: 1fr; } .grid { font-size: .9rem; } .grid.aligned { min-width: 34rem; } }
+
+/* Filter rows (state page, search page) */
+.filters { display: flex; flex-wrap: wrap; gap: 0 1rem; align-items: end; }
+.filters .filter { flex: 0 1 auto; }
+.filter select { display: block; margin-top: .25rem; padding: .45rem .6rem; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }

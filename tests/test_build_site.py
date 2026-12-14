@@ -45,7 +45,9 @@ class TestPages:
     def test_home_lists_the_sites_with_data(self, data_dir):
         r = get(build_site.create_app(data_dir), "/index.html")
         assert r.status_int == 200
-        assert "Minnesota" in r.text and 'href="states/mn.html"' in r.text and "(cnn)" in r.text
+        assert "Minnesota" in r.text and 'href="states/mn.html"' in r.text
+        # News-only sites (outlets) are summarised in one link, not a row each.
+        assert "(cnn)" not in r.text and "News from 1 outlet" in r.text
 
     def test_root_redirects_to_the_home_page(self, data_dir):
         r = get(build_site.create_app(data_dir), "/")
@@ -190,3 +192,37 @@ class TestCli:
     def test_a_command_is_required(self):
         with pytest.raises(SystemExit):
             build_site.main([])
+
+
+# ---------------------------------------------------------------- search, review, mentions
+class TestNewPages:
+    def test_search_page_embeds_a_safe_index(self, data_dir):
+        r = get(build_site.create_app(data_dir), "/search.html")
+        assert r.status_int == 200 and '"n":"Jane Doe"' in r.text
+        # The scraped <script> name is in the JSON as <, never as a raw tag.
+        assert "<script>alert" not in r.text and "\\u003cscript>alert" in r.text
+
+    def test_review_page_lists_open_flags(self, data_dir):
+        candidate_store.upsert_candidates("mn", [
+            make_record("Jane Doe", "Governor", "GOP", website="https://janedoe.example", file_date="05/26/2030")],
+            store_dir=data_dir)
+        r = get(build_site.create_app(data_dir), "/review.html")
+        assert r.status_int == 200 and "party_changed" in r.text
+
+    def test_candidate_page_lists_news_mentions(self, data_dir):
+        import news_matcher
+        news_matcher.update_mentions(data_dir)
+        r = get(build_site.create_app(data_dir), candidate_path(data_dir))
+        assert "In the news" in r.text and "Jane Doe leads poll" in r.text and "https://news.example/a" in r.text
+
+    def test_state_page_has_party_filter_and_write_in_tag(self, data_dir):
+        rec = make_record("Wanda Write", "Mayor", "IND")
+        rec["write_in"] = "Yes"
+        candidate_store.upsert_candidates("mn", [rec], store_dir=data_dir)
+        r = get(build_site.create_app(data_dir), "/states/mn.html")
+        assert 'id="filter-party"' in r.text and '<option value="dfl">DFL</option>' in r.text
+        assert "write-in" in r.text
+
+    def test_static_build_includes_the_new_pages(self, data_dir, tmp_path):
+        written = build_site.build_static(data_dir, str(tmp_path / "out"))
+        assert "search.html" in written and "review.html" in written

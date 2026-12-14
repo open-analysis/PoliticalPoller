@@ -49,7 +49,8 @@ DEFAULT_OUTPUT_DIR = "site"
 BUILD_MARKER = ".political-poller-site"
 # Everything a build creates inside its output folder; cleared before a rebuild
 # so a page for a candidate who has since left the data does not linger.
-BUILT_ENTRIES = ("index.html", "news.html", "404.html", "states", "candidates", "static")
+BUILT_ENTRIES = ("index.html", "news.html", "search.html", "review.html", "404.html", "states", "candidates",
+                 "static")
 
 
 # ---------------------------------------------------------------- request helpers
@@ -113,7 +114,12 @@ def state_view(request):
     if not request.data.candidates(site):
         raise HTTPNotFound()
     offices = request.data.offices(site)
+    parties = sorted({c["party"] for g in offices for c in g["candidates"] if c["party"]}, key=str.lower)
+    levels = sorted({c["office_level"] or g["office_level"] for g in offices for c in g["candidates"]
+                     if c["office_level"] or g["office_level"]}, key=str.lower)
     return {
+        "parties": parties,
+        "levels": levels,
         "page_title": request.data.state_name(site),
         "site": site,
         "state": request.data.state_name(site),
@@ -133,12 +139,31 @@ def candidate_view(request):
         "candidate": candidate,
         "state": candidate.get("state") or request.data.state_name(site),
         "offices": request.data.candidate_offices(candidate),
+        "mentions": request.data.mentions(site, cid),
     }
 
 
 def news_view(request):
-    sections = [{"site": s, "articles": request.data.news(s)} for s in request.data.news_sites()]
+    sections = []
+    for s in request.data.news_sites():
+        articles = request.data.news(s)
+        outlet = next((a["outlet"] for a in articles if a.get("outlet")), "")
+        sections.append({"site": s, "outlet": outlet or s, "articles": articles})
+    sections.sort(key=lambda sec: sec["outlet"].lower())
     return {"page_title": "News", "sections": sections}
+
+
+def search_view(request):
+    import json
+    index = request.data.search_index()
+    # Embedded as JSON for the page's script. Every "<" is written as \u003c
+    # (still the same JSON), so no scraped value can close the <script>.
+    payload = json.dumps(index, separators=(",", ":")).replace("<", "\\u003c")
+    return {"page_title": "Search candidates", "index_json": payload, "count": len(index)}
+
+
+def review_view(request):
+    return {"page_title": "Records to review", "flags": request.data.review_flags()}
 
 
 def root_redirect(request):
@@ -182,12 +207,16 @@ def create_app(store_dir: str = DEFAULT_STORE_DIR, shared: bool = False):
         config.add_route("state", "/states/{site:%s}.html" % SITE_KEY_PATTERN)
         config.add_route("candidate", "/candidates/{site:%s}/{cid:%s}.html" % (SITE_KEY_PATTERN, CANDIDATE_ID_PATTERN))
         config.add_route("news", "/news.html")
+        config.add_route("search", "/search.html")
+        config.add_route("review", "/review.html")
 
         config.add_view(root_redirect, route_name="root")
         config.add_view(home_view, route_name="home", renderer="index.jinja2")
         config.add_view(state_view, route_name="state", renderer="state.jinja2")
         config.add_view(candidate_view, route_name="candidate", renderer="candidate.jinja2")
         config.add_view(news_view, route_name="news", renderer="news.jinja2")
+        config.add_view(search_view, route_name="search", renderer="search.jinja2")
+        config.add_view(review_view, route_name="review", renderer="review.jinja2")
         config.add_notfound_view(notfound_view, renderer="notfound.jinja2")
 
         config.commit()
@@ -204,7 +233,8 @@ Owner: @open-analysis
 LLM: claude-sonnet-5.5
 """
 def page_list(data: SiteData) -> list:
-    pages = [("/index.html", "index.html"), ("/news.html", "news.html")]
+    pages = [("/index.html", "index.html"), ("/news.html", "news.html"),
+             ("/search.html", "search.html"), ("/review.html", "review.html")]
     for site in data.candidate_sites():
         pages.append((f"/states/{site}.html", f"states/{site}.html"))
         for candidate in data.candidates(site):

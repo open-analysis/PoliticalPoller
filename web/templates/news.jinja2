@@ -5,7 +5,7 @@
 <p class="lede">Articles saved by the news spider, newest first. Links go to the publisher.</p>
 {% for section in sections %}
 <section>
-  <h2>{{ section.site }} <span class="muted">({{ section.articles|length }})</span></h2>
+  <h2>{{ section.outlet }} <span class="muted">({{ section.articles|length }})</span></h2>
   <ul class="articles">
   {% for a in section.articles %}
     <li>
@@ -19,7 +19,7 @@
 {% else %}
 <div class="empty">
   <p><strong>No saved news yet.</strong></p>
-  <p>Run <code>./run_news_spider.sh -s cnn</code> to collect some, then rebuild this site.</p>
+  <p>Run <code>./run_all.sh</code> (or <code>./run_news_spider.sh -s mn_reformer</code>) to collect some, then rebuild this site.</p>
 </div>
 {% endif %}
 {% endblock %}

@@ -153,6 +153,20 @@ def _detect_collisions(fresh_records: list) -> dict:
     return {key: sorted(offices) for key, offices in offices_by_key.items() if len(offices) > 1}
 
 
+def _write_json(path: str, data) -> None:
+    """Writes JSON atomically (temp file + rename), so a run killed mid-write
+    never leaves a half-written store. Indented for diffing unless
+    PP_COMPACT_JSON=1, which writes it compactly (much smaller files)."""
+    compact = os.environ.get("PP_COMPACT_JSON") == "1"
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        if compact:
+            json.dump(data, f, sort_keys=True, separators=(",", ":"))
+        else:
+            json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
 """
 Description: Loads the saved candidate store for a site, or an empty dict
     if nothing's been saved yet.
@@ -183,9 +197,7 @@ Owner: @open-analysis
 LLM: claude-sonnet-5
 """
 def save_candidate_store(site: str, store: dict, store_dir: str = DEFAULT_STORE_DIR) -> None:
-    path = _store_path(site, store_dir)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(store, f, indent=2, sort_keys=True)
+    _write_json(_store_path(site, store_dir), store)
 
 
 """
@@ -233,9 +245,7 @@ Owner: @open-analysis
 LLM: claude-sonnet-5.5
 """
 def save_news_store(site: str, store: dict, store_dir: str = DEFAULT_STORE_DIR) -> None:
-    path = _news_path(site, store_dir)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(store, f, indent=2, sort_keys=True)
+    _write_json(_news_path(site, store_dir), store)
 
 
 """
@@ -315,7 +325,8 @@ _REVIEW_KEY = "_review"
 # Office-level fields a fresh scrape can update for an already-known
 # office. Not candidate_name/state (the identity itself) or that office's
 # first_seen (set once, the first time we see them running for it).
-_UPDATABLE_OFFICE_FIELDS = ("office_level", "party", "website", "file_date", "source_url", "cycle", "status")
+_UPDATABLE_OFFICE_FIELDS = ("office_level", "party", "website", "file_date", "source_url", "cycle", "status",
+                            "write_in")
 
 
 """

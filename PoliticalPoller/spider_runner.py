@@ -21,12 +21,11 @@ import tempfile
 from utils import fetch_soup_persistent_browser
 
 """
-Description: Returns True if `article`'s title mentions every one of the
+Description: Returns True if `article`'s title or summary mentions every one of the
     given candidate/election/location terms (case-insensitive substring
-    match). Terms left as None are simply not checked. The title is the
-    only field NewsArticleItem captures, so that's what filtering runs
-    against; a site that also needs body-text filtering would have to add
-    a body/snippet field to NewsArticleItem and extract_article() first.
+    match) in its title or summary (NewsArticleItem.summary: the feed's
+    description, or the page's og:description). Terms left as None are
+    simply not checked.
 Param[in] article:    One article dict, as returned by run_news_spider()
 Param[in] candidate:  Candidate name to require in the title, or None
 Param[in] election:   Election name/cycle to require in the title (e.g.
@@ -41,9 +40,9 @@ def _article_matches(
     election: str = None,
     location: str = None,
 ) -> bool:
-    title = (article.get("title") or "").lower()
+    text = ((article.get("title") or "") + " " + (article.get("summary") or "")).lower()
     terms = [t for t in (candidate, election, location) if t]
-    return all(t.lower() in title for t in terms)
+    return all(t.lower() in text for t in terms)
 
 """
 Description: Runs the PoliticalPoller Scrapy project's NewsSpider for a
@@ -74,6 +73,9 @@ Param[in] save:         If True (default), merge everything the crawl
     of the site regardless of what filters this call used.
 Param[in] store_dir:    Directory the per-site JSON files live in; None
     uses candidate_store.DEFAULT_STORE_DIR (the same one election data uses)
+Param[in] verbose:      Print the save summary (False when run in bulk)
+Param[in] spider_args:  Extra spider arguments (-a key=value), e.g.
+    {"max_age_days": 7} for feed-mode outlets
 Param[out] articles:    List of dicts (title, url, site, published_date,
     scraped_at), one per scraped article matching every given filter (or
     every scraped article, if no filters were given)
@@ -89,6 +91,8 @@ def run_news_spider(
     timeout: int = 1800,
     save: bool = True,
     store_dir: str = None,
+    spider_args: dict = None,
+    verbose: bool = True,
 ) -> list:
     with tempfile.NamedTemporaryFile(
         suffix=".jsonl", delete=False
@@ -100,6 +104,8 @@ def run_news_spider(
         "-a", f"site={site}",
         "-o", output_path,
     ]
+    for key, value in (spider_args or {}).items():
+        cmd += ["-a", f"{key}={value}"]
 
     try:
         result = subprocess.run(
@@ -135,12 +141,13 @@ def run_news_spider(
 
         kwargs = {} if store_dir is None else {"store_dir": store_dir}
         summary = candidate_store.upsert_news_articles(site, articles, **kwargs)
-        print(
-            f"Saved news for {site!r} to {summary['path']}: "
-            f"{len(summary['new_articles'])} new, "
-            f"{len(summary['updated_articles'])} updated, "
-            f"{summary['unchanged']} unchanged ({summary['total']} total on file)."
-        )
+        if verbose:
+            print(
+                f"Saved news for {site!r} to {summary['path']}: "
+                f"{len(summary['new_articles'])} new, "
+                f"{len(summary['updated_articles'])} updated, "
+                f"{summary['unchanged']} unchanged ({summary['total']} total on file)."
+            )
 
     if candidate or election or location:
         articles = [
@@ -206,7 +213,9 @@ Description: Runs the appropriate crawl path for a configured government
     election/candidate site and returns scraped candidates as a list of
     dicts, regardless of whether the site needs Scrapy or a real browser.
 
-    Dispatches on election_site_configs.py's "requires_browser" flag:
+    Document states (document_site_configs.py) go through
+    document_reader.run_document_site(). Otherwise dispatches on
+    election_site_configs.py's "requires_browser" flag:
       - True  (e.g. "mn"): fetches with utils.fetch_soup_persistent_browser()
         (Playwright + stealth + manual-CAPTCHA-solve), then parses the
         resulting HTML with the *same* table parser ElectionSpider would
@@ -240,15 +249,26 @@ def run_election_spider(
     timeout: int = 1800,
 ) -> list:
     sys.path.append(project_dir)
-    from election_site_configs import get_election_site_config
+    from election_site_configs import ELECTION_SITE_CONFIGS, get_election_site_config
     from election_table_parsers import build_candidate_records, parse_table
+
+    # Document states (PDF/XLSX/CSV lists) have their own reader.
+    if site not in ELECTION_SITE_CONFIGS:
+        from document_site_configs import DOCUMENT_SITE_CONFIGS
+        if site in DOCUMENT_SITE_CONFIGS:
+            import document_reader
+            records = document_reader.run_document_site(site)
+            if not records:
+                _warn_no_records(site, ["the document(s) parsed to nothing"])
+            return records
 
     config = get_election_site_config(site)
 
     if config.get("requires_browser"):
         start_url = config["start_urls"][0]
         soup = fetch_soup_persistent_browser(
-            start_url, headless=headless, ready_selector=config.get("ready_selector", "table")
+            start_url, headless=headless, ready_selector=config.get("ready_selector", "table"),
+            block_markers=config.get("block_markers"),
         )
 
         from parsel import Selector
@@ -325,6 +345,7 @@ Param[in] store_dir:    Directory the per-site candidate JSON files live
 Param[in] headless:     Only used for sites fetched via browser; pass
     False once if a site starts blocking, to solve a CAPTCHA manually
 Param[in] timeout:      Max seconds for the Scrapy path before killing it
+Param[in] verbose:      Print the per-candidate summary (False when run in bulk)
 Param[out] summary:     Dict with "new_candidates" / "new_offices" /
     "updated_offices" (lists of labels), "unchanged" (a count),
     "collisions" (notes on any newly-detected same-name candidates or splits
@@ -339,6 +360,7 @@ def sync_election_candidates(
     store_dir: str = None,
     headless: bool = True,
     timeout: int = 1800,
+    verbose: bool = True,
 ) -> dict:
     sys.path.append(project_dir)
     import candidate_store
@@ -352,6 +374,8 @@ def sync_election_candidates(
         kwargs["store_dir"] = store_dir
 
     summary = candidate_store.upsert_candidates(site, fresh_records, **kwargs)
+    if not verbose:
+        return summary
 
     print(
         f"Synced {site!r}: {len(summary['new_candidates'])} new candidates, "

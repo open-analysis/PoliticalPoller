@@ -26,6 +26,14 @@ from PoliticalPoller.election_site_configs import get_election_site_config
 from PoliticalPoller.election_table_parsers import build_candidate_records, parse_table
 
 
+def _meta(response) -> dict:
+    """response.meta, or {} for a Response built without a Request (tests)."""
+    try:
+        return response.meta
+    except AttributeError:
+        return {}
+
+
 class ElectionSpider(scrapy.Spider):
     """
     Description: Scrapy spider for government candidate/ballot pages that
@@ -77,6 +85,8 @@ class ElectionSpider(scrapy.Spider):
         self.table_parser_config = config.get("table_parser_config", {})
         self.pagination_hint_regex = config.get("pagination_hint_regex")
         self.page_size = config.get("page_size")
+        self.postback_paging = config.get("postback_paging")
+        self.follow_links = config.get("follow_links")
 
     """
     Description: Scrapy's callback for each start_url response; parses
@@ -96,6 +106,14 @@ class ElectionSpider(scrapy.Spider):
                 yield request
                 return
 
+        # Index pages (Virginia's list of lists): follow the matching links
+        # and parse each with the same parser.
+        followed = 0
+        if self.follow_links and not _meta(response).get("followed"):
+            for request in self._follow_requests(response):
+                followed += 1
+                yield request
+
         raw_records = parse_table(response.selector, self.table_parser, self.table_parser_config)
 
         # Shared with run_election_spider()'s browser-fetch path in
@@ -103,10 +121,85 @@ class ElectionSpider(scrapy.Spider):
         # site yield identically-shaped records.
         records = build_candidate_records(raw_records, self.site, self.state, response.url)
         self.logger.info("%s: parsed %d record(s)", response.url, len(records))
-        self._warn_if_empty(response, len(records))
-        self._warn_if_paged(response, len(records))
+        if not followed:
+            self._warn_if_empty(response, len(records))
         for record in records:
             yield ElectionCandidateItem(**record)
+
+        next_page = (self._next_page_request(response)
+                     if self.postback_paging is not None and records else None)
+        if next_page is not None:
+            yield next_page
+        elif not _meta(response).get("postback_page"):
+            self._warn_if_paged(response, len(records))
+
+    """
+    Description: Requests for the links on an index page that match the
+        config's follow_links {"pattern": regex on the absolute URL,
+        "exclude": optional regex, "text_pattern": optional regex on the link
+        text}. Followed pages are not followed again (one level only).
+    Param[in] response:  The index page Response
+    Param[out] requests: Generator of Requests back to parse()
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def _follow_requests(self, response):
+        pattern = re.compile(self.follow_links["pattern"], re.I)
+        exclude = re.compile(self.follow_links["exclude"], re.I) if self.follow_links.get("exclude") else None
+        text_pattern = (re.compile(self.follow_links["text_pattern"], re.I)
+                        if self.follow_links.get("text_pattern") else None)
+        seen = set()
+        for a in response.css("a[href]"):
+            url = response.urljoin(a.attrib["href"])
+            text = " ".join(" ".join(a.css("::text").getall()).split())
+            if url in seen or not pattern.search(url) or (exclude and exclude.search(url)):
+                continue
+            if text_pattern and not text_pattern.search(text):
+                continue
+            seen.add(url)
+            yield scrapy.Request(url, callback=self.parse, meta={"followed": True})
+
+    """
+    Description: For grids paged through ASP.NET postbacks (Telerik RadGrid
+        on Washington's and the BPro states' CandidateList.aspx): finds the
+        pager link for the next page number and posts it, carrying the
+        page's __VIEWSTATE etc. via FormRequest.from_response(). Pages are
+        walked one at a time because every response carries the state the
+        next postback needs. Config: postback_paging {"pager_selector": CSS
+        for the pager's links (default covers RadGrid and GridView pagers),
+        "max_pages": safety limit (default 200)}.
+    Param[in] response:  The current page's Response
+    Param[out] request:  FormRequest for the next page, or None at the end
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def _next_page_request(self, response):
+        config = self.postback_paging if isinstance(self.postback_paging, dict) else {}
+        current = _meta(response).get("postback_page", 1)
+        if current >= config.get("max_pages", 200):
+            self.logger.warning("%s: stopped paging at the max_pages limit (%d)", response.url, current)
+            return None
+        selector = config.get("pager_selector",
+                              ".rgPager a, .rgNumPart a, tr.pager a, .pagination a, [class*='Pager'] a")
+        wanted = str(current + 1)
+        for a in response.css(selector):
+            text = " ".join(" ".join(a.css("::text").getall()).split())
+            if text != wanted:
+                continue
+            href = a.attrib.get("href", "") + " " + a.attrib.get("onclick", "")
+            match = re.search(r"""__doPostBack\(\s*\\?['"]([^'"\\]+)['"]\s*,\s*\\?['"]([^'"\\]*)""", href)
+            if not match:
+                continue
+            return scrapy.FormRequest.from_response(
+                response,
+                formdata={"__EVENTTARGET": match.group(1), "__EVENTARGUMENT": match.group(2)},
+                dont_click=True,
+                callback=self.parse,
+                meta={**{k: v for k, v in _meta(response).items() if k in ("page_size_set", "followed")},
+                      "postback_page": current + 1},
+                dont_filter=True,
+            )
+        return None
 
     """
     Description: Builds the postback that switches a paged ASP.NET grid to

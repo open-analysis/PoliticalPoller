@@ -4,9 +4,17 @@
 <h1>{{ state }}</h1>
 <p class="lede">{{ candidate_count }} candidate{{ '' if candidate_count == 1 else 's' }} across {{ offices|length }} office{{ '' if offices|length == 1 else 's' }}.</p>
 
-<label class="filter">Filter
-  <input type="search" id="filter" placeholder="Name, office, or party" autocomplete="off">
-</label>
+<div class="filters">
+  <label class="filter">Filter
+    <input type="search" id="filter" placeholder="Name, office, or party" autocomplete="off">
+  </label>
+  {% if parties %}<label class="filter">Party
+    <select id="filter-party"><option value="">Any</option>{% for p in parties %}<option value="{{ p|lower }}">{{ p }}</option>{% endfor %}</select>
+  </label>{% endif %}
+  {% if levels %}<label class="filter">Office level
+    <select id="filter-level"><option value="">Any</option>{% for l in levels %}<option value="{{ l|lower }}">{{ l }}</option>{% endfor %}</select>
+  </label>{% endif %}
+</div>
 <p id="filter-empty" class="muted" hidden>Nothing matches that filter.</p>
 
 {% for group in offices %}
@@ -18,8 +26,11 @@
     <thead><tr><th>Candidate</th><th>Party</th><th>Filed</th><th>Status</th><th>Website</th></tr></thead>
     <tbody>
     {% for c in group.candidates %}
-      <tr data-search="{{ (c.candidate_name ~ ' ' ~ group.office ~ ' ' ~ c.party ~ ' ' ~ c.status)|lower }}">
-        <td><a href="{{ request.rel_url('candidate', site=site, cid=c.candidate_id) }}">{{ c.candidate_name }}</a></td>
+      <tr data-search="{{ (c.candidate_name ~ ' ' ~ group.office ~ ' ' ~ c.party ~ ' ' ~ c.status)|lower }}"
+          data-party="{{ c.party|lower }}" data-level="{{ (c.office_level or group.office_level)|lower }}">
+        <td><a href="{{ request.rel_url('candidate', site=site, cid=c.candidate_id) }}">{{ c.candidate_name }}</a>
+          {% if c.write_in %}<span class="tag">write-in</span>{% endif %}
+          {% if c.mentions %}<span class="muted" title="news articles naming this candidate"> · {{ c.mentions }} in the news</span>{% endif %}</td>
         <td>{{ c.party or '–' }}</td>
         <td>{{ c.file_date or '–' }}</td>
         <td>{{ c.status or '–' }}</td>
@@ -38,13 +49,17 @@
   (function () {
     var box = document.getElementById('filter');
     var none = document.getElementById('filter-empty');
+    var party = document.getElementById('filter-party');
+    var level = document.getElementById('filter-level');
     if (!box) return;
-    box.addEventListener('input', function () {
+    function apply() {
       var q = box.value.trim().toLowerCase(), shown = 0;
+      var p = party ? party.value : '', l = level ? level.value : '';
       document.querySelectorAll('[data-office]').forEach(function (section) {
         var any = false;
         section.querySelectorAll('tbody tr').forEach(function (row) {
-          var hit = !q || row.getAttribute('data-search').indexOf(q) !== -1;
+          var hit = (!q || row.getAttribute('data-search').indexOf(q) !== -1) &&
+            (!p || row.getAttribute('data-party') === p) && (!l || row.getAttribute('data-level') === l);
           row.hidden = !hit;
           any = any || hit;
         });
@@ -52,7 +67,8 @@
         if (any) shown++;
       });
       none.hidden = shown !== 0;
-    });
+    }
+    [box, party, level].forEach(function (el) { if (el) el.addEventListener('input', apply); });
   })();
 </script>
 {% endblock %}

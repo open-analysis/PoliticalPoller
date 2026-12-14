@@ -20,6 +20,10 @@ class NewsArticleItem(scrapy.Item):
     url = scrapy.Field()
     published_date = scrapy.Field()   # best-effort, from meta tags
     scraped_at = scrapy.Field()       # ISO timestamp, set in the spider
+    summary = scrapy.Field()          # feed description / og:description, for matching beyond the title
+    outlet = scrapy.Field()           # display name of the outlet (feed mode)
+    scope = scrapy.Field()            # "local" / "state" / "national" (feed mode)
+    states = scrapy.Field()           # postal codes the outlet covers (feed mode)
 
 
 """
@@ -42,5 +46,6 @@ class ElectionCandidateItem(scrapy.Item):
     file_date = scrapy.Field()
     filer_id = scrapy.Field()         # site-issued candidate/filer ID, if the site exposes one
     status = scrapy.Field()           # e.g. Active / Withdrawn / Qualified, if the site shows one
+    write_in = scrapy.Field()         # the site's write-in marker (e.g. "Yes"), if it has a column for it
     source_url = scrapy.Field()
     scraped_at = scrapy.Field()       # ISO timestamp, set in the spider

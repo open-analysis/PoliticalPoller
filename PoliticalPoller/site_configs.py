@@ -52,17 +52,25 @@ SITE_CONFIGS = {
 }
 
 """
-Description: Returns a given site's configuration info for a spider to crawl.
+Description: Returns a given site's configuration info for a spider to crawl:
+    a sitemap-crawl config from SITE_CONFIGS, or a feed config built from
+    news_outlets.NEWS_OUTLETS.
 Param[in] Site:      Website name/domain name
 Param[out] dict:    Dictionary of a site's configuration 
 Owner: @open-analysis
 LLM: claude-sonnet-5
 """
 def get_site_config(site: str) -> dict:
-    try:
+    if site in SITE_CONFIGS:
         return SITE_CONFIGS[site]
-    except KeyError:
-        raise ValueError(
-            f"Unknown site {site!r}. Add a config for it in "
-            f"site_configs.py. Known sites: {sorted(SITE_CONFIGS)}"
-        )
+    try:
+        from PoliticalPoller.news_outlets import NEWS_OUTLETS, outlet_site_config
+    except ImportError:  # imported flat (PoliticalPoller/ on sys.path)
+        from news_outlets import NEWS_OUTLETS, outlet_site_config
+    if site in NEWS_OUTLETS:
+        return outlet_site_config(site)
+    raise ValueError(
+        f"Unknown site {site!r}. Add a config for it in site_configs.py "
+        f"(sitemap crawl) or news_outlets.py (feed). Known sitemap sites: "
+        f"{sorted(SITE_CONFIGS)}; {len(NEWS_OUTLETS)} feed outlets in news_outlets.py"
+    )

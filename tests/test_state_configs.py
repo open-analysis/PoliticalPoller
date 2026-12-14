@@ -16,9 +16,14 @@ import election_table_parsers as ep
 from PoliticalPoller.spiders.election_spider import ElectionSpider
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
-NEW_STATES = ["wa", "ok", "ky", "fl", "mo", "il", "ak", "md", "va", "de", "mt", "nd", "sd", "nm"]
+# Maryland moved to document_site_configs.py (its pages link CSVs; no <table>).
+NEW_STATES = ["wa", "ok", "ky", "fl", "mo", "il", "ak", "va", "de", "mt", "nd", "sd", "nm"]
 HEADER_TABLE_KEYS = {"table_selector", "group_rows", "skip_office_patterns", "skip_names",
-                     "header_aliases", "min_header_matches", "name_first_line"}
+                     "header_aliases", "min_header_matches", "name_first_line",
+                     "office_heading_xpath", "party_heading_xpath", "party_in_name",
+                     "filer_id_href_regex", "website_in_name_cell"}
+# Sites whose live column headers have been read (Dec 2026 for fl, mo, de, mt, nd, nm).
+LAYOUT_OBSERVED = {"wa", "ky", "sd", "il", "fl", "mo", "de", "mt", "nd", "nm"}
 
 
 def load(name):
@@ -58,7 +63,7 @@ class TestEveryNewState:
 
     def test_only_layout_observed_sites_claim_to_be_verified(self, site):
         cfg = esc.ELECTION_SITE_CONFIGS[site]
-        assert (cfg["verification"] == "layout_observed") == (site in {"wa", "ky", "sd", "il"})
+        assert (cfg["verification"] == "layout_observed") == (site in LAYOUT_OBSERVED)
 
 
 # ---------------------------------------------------------------- URL sets
@@ -75,9 +80,13 @@ class TestUrlSets:
         assert urls[-1] == "https://web.sos.ky.gov/CandidateFilings/countyfilings.aspx"
         assert len(urls) == len(esc.KY_CATEGORY_IDS) + 1
 
-    def test_maryland_has_statewide_and_all_counties_lists(self):
-        urls = esc.ELECTION_SITE_CONFIGS["md"]["start_urls"]
-        assert any("statewide_candidatelist" in u for u in urls) and any("all_counties_candidatelist" in u for u in urls)
+    def test_maryland_reads_the_statewide_and_all_counties_csvs(self):
+        import document_site_configs as dsc
+        assert "md" not in esc.ELECTION_SITE_CONFIGS
+        docs = dsc.DOCUMENT_SITE_CONFIGS["md"]["documents"]
+        assert any("statewide_candidatelist" in d["landing_url"] for d in docs)
+        assert any("all_counties_candidatelist" in d["landing_url"] for d in docs)
+        assert all(d["link_pattern"].endswith(r"\.csv$") for d in docs)
 
     def test_south_dakota_points_at_the_general_election(self):
         assert esc.ELECTION_SITE_CONFIGS["sd"]["start_urls"] == ["https://vip.sdsos.gov/candidatelist.aspx?eid=774"]

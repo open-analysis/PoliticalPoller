@@ -186,3 +186,60 @@ if __name__ == "__main__":
     ap.add_argument("--headless", action="store_true")
     a = ap.parse_args()
     find_politician(a.name, site=a.site, headless=a.headless, force_refresh=a.refresh)
+
+
+"""
+Description: Gathers what the saved data says about a politician's
+    political associations, across every state's store: the offices they
+    have filed for (with state, district, level and cycle), the parties they
+    have filed under, their campaign websites, and how many saved news
+    articles name them. Only data already on file is used, nothing is
+    scraped. Group affiliations and bills/orders need sources this project
+    does not scrape yet (legislature and campaign-finance sites), so those
+    keys are returned empty rather than guessed.
+Param[in] name:       Name (or part of a name) to search for
+Param[in] store_dir:  Directory holding candidates_/mentions_<site>.json
+Param[out] people:    One dict per matching candidate record: {site,
+    candidate_id, candidate_name, state, offices: [{office, district,
+    office_level, party, cycle, status}], parties, websites, cycles,
+    news_mentions, groups: [], bills: []}
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def find_political_assoc(name: str, store_dir: str = "data") -> list:
+    import glob
+    import re
+    people = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(store_dir), "candidates_*.json"))):
+        site = os.path.basename(path)[len("candidates_"):-len(".json")]
+        with open(path, encoding="utf-8") as f:
+            store = json.load(f)
+        mentions_path = os.path.join(store_dir, f"mentions_{site}.json")
+        mentions = {}
+        if os.path.exists(mentions_path):
+            with open(mentions_path, encoding="utf-8") as f:
+                mentions = json.load(f)
+        needle = name.strip().lower()
+        for cid, record in store.items():
+            if cid.startswith("_") or not isinstance(record, dict):
+                continue
+            if needle not in (record.get("candidate_name") or "").lower():
+                continue
+            offices = []
+            for office, entry in (record.get("offices") or {}).items():
+                entry = entry if isinstance(entry, dict) else {}
+                district = re.search(r"\(([^)]+)\)\s*$", office)
+                offices.append({"office": office, "district": district.group(1) if district else "",
+                                "office_level": entry.get("office_level") or "", "party": entry.get("party") or "",
+                                "cycle": entry.get("cycle"), "status": entry.get("status") or ""})
+            people.append({
+                "site": site, "candidate_id": cid, "candidate_name": record.get("candidate_name"),
+                "state": record.get("state"), "offices": offices,
+                "parties": sorted({o["party"] for o in offices if o["party"]}),
+                "websites": sorted({e.get("website") for e in (record.get("offices") or {}).values()
+                                    if isinstance(e, dict) and e.get("website")}),
+                "cycles": record.get("cycles") or [],
+                "news_mentions": len(mentions.get(cid) or []),
+                "groups": [], "bills": [],
+            })
+    return people

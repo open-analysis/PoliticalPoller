@@ -1,0 +1,66 @@
+{% extends "base.jinja2" %}
+{% block content %}
+<h1>Search candidates</h1>
+<p class="lede">Every saved filing in every state ({{ count }}). Type part of a name, an office, a party or a state.</p>
+
+<div class="filters">
+  <label class="filter">Search
+    <input type="search" id="q" placeholder="e.g. Smith, governor, Montana" autocomplete="off" autofocus>
+  </label>
+  <label class="filter">Party
+    <select id="party"><option value="">Any</option></select>
+  </label>
+  <label class="filter">Office level
+    <select id="level"><option value="">Any</option></select>
+  </label>
+</div>
+<p id="summary" class="muted"></p>
+<div class="table-scroll">
+<table class="grid">
+  <thead><tr><th>Candidate</th><th>State</th><th>Office</th><th>Level</th><th>Party</th></tr></thead>
+  <tbody id="results"></tbody>
+</table>
+</div>
+<noscript><p>Search needs JavaScript. Browse by state from the <a href="{{ request.rel_url('home') }}">home page</a> instead.</p></noscript>
+<script type="application/json" id="index">{{ index_json|safe }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var rows = JSON.parse(document.getElementById('index').textContent);
+    var base = {{ request.rel_url('home')[:-10]|tojson }};
+    var q = document.getElementById('q'), party = document.getElementById('party'), level = document.getElementById('level');
+    var body = document.getElementById('results'), summary = document.getElementById('summary');
+    function fill(select, key) {
+      var seen = {};
+      rows.forEach(function (r) { if (r[key]) seen[r[key]] = true; });
+      Object.keys(seen).sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; })
+        .forEach(function (v) { var o = document.createElement('option'); o.value = v; o.textContent = v; select.appendChild(o); });
+    }
+    fill(party, 'p'); fill(level, 'l');
+    rows.forEach(function (r) { r.hay = [r.n, r.st, r.s, r.o, r.p, r.l].join(' ').toLowerCase(); });
+    function cell(tr, text) { var td = document.createElement('td'); td.textContent = text || '–'; tr.appendChild(td); return td; }
+    function render() {
+      var words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      var hits = rows.filter(function (r) {
+        return (!party.value || r.p === party.value) && (!level.value || r.l === level.value) &&
+          words.every(function (w) { return r.hay.indexOf(w) !== -1; });
+      });
+      body.textContent = '';
+      hits.slice(0, 500).forEach(function (r) {
+        var tr = document.createElement('tr');
+        var td = cell(tr, ''); td.textContent = '';
+        var a = document.createElement('a');
+        a.href = base + 'candidates/' + encodeURIComponent(r.s) + '/' + encodeURIComponent(r.id) + '.html';
+        a.textContent = r.n; td.appendChild(a);
+        cell(tr, r.st); cell(tr, r.o); cell(tr, r.l); cell(tr, r.p);
+        body.appendChild(tr);
+      });
+      summary.textContent = hits.length + ' match' + (hits.length === 1 ? '' : 'es') + (hits.length > 500 ? ' (first 500 shown)' : '');
+    }
+    [q, party, level].forEach(function (el) { el.addEventListener('input', render); });
+    render();
+  })();
+</script>
+{% endblock %}

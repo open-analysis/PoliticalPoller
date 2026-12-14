@@ -14,7 +14,7 @@
 <h2>Filings</h2>
 {% for o in offices %}
 <section class="filing">
-  <h3>{{ o.office }}{% if o.office_level %} <span class="tag">{{ o.office_level }}</span>{% endif %}</h3>
+  <h3>{{ o.office }}{% if o.office_level %} <span class="tag">{{ o.office_level }}</span>{% endif %}{% if o.write_in %} <span class="tag">write-in</span>{% endif %}</h3>
   <dl>
     <dt>Party</dt><dd>{{ o.party or '–' }}</dd>
     <dt>Election cycle</dt><dd>{{ o.cycle or '–' }}</dd>
@@ -37,4 +37,20 @@
   {% endif %}
 </section>
 {% endfor %}
+
+<h2>In the news</h2>
+{% if mentions %}
+<p class="muted">Saved articles whose title or summary names this candidate. Matching is by full name, so check that a story is about this person.</p>
+<ul class="articles">
+{% for m in mentions %}
+  <li>
+    <a href="{{ m.url }}" rel="noopener noreferrer nofollow">{{ m.title }}</a>
+    <span class="muted">{% if m.outlet %} · {{ m.outlet }}{% endif %}{% if m.published_date %} · {{ m.published_date[:10] }}{% endif %}</span>
+    {% if m.ambiguous %}<span class="tag" title="A candidate with the same name is on file in another state">same name elsewhere</span>{% endif %}
+  </li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="muted">No saved news articles name this candidate yet.</p>
+{% endif %}
 {% endblock %}

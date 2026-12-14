@@ -12,19 +12,55 @@ selectors and writing CSV rows by hand mid-parse, this spider:
     `is` is never reliable) and drops the bare `except: pass` blocks that
     were silently swallowing real errors
 
+Two modes, chosen by the site's config:
+  - "sitemap" (SITE_CONFIGS, e.g. cnn): crawl a site's HTML sitemap
+    hierarchy and read each article page's meta tags.
+  - "feed" (every outlet in news_outlets.py): read the outlet's RSS/Atom
+    feeds or Google News sitemap -- discovered from the homepage and
+    robots.txt when not configured -- and keep entries newer than
+    max_age_days (default 30). Entries carry the feed's summary.
+
 Run it directly with:
     scrapy crawl news -a site=cnn -o cnn_articles.jsonl
+    scrapy crawl news -a site=mn_reformer -a max_age_days=14 -o mn.jsonl
 
 Or invoke it programmatically -- see run_news_spider() in site_reader.py.
 LLM: claude-sonnet-5
 """
 
-from datetime import datetime, timezone
+import html
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlparse
 
 import scrapy
 
 from PoliticalPoller.items import NewsArticleItem
 from PoliticalPoller.site_configs import get_site_config
+
+
+def _clean_text(value) -> str:
+    """Feed text without HTML tags, entities or extra whitespace."""
+    text = re.sub(r"<[^>]+>", " ", value or "")
+    return " ".join(html.unescape(text).split())
+
+
+def _parse_date(value):
+    """An RSS (RFC 822) or ISO 8601 date as an aware UTC datetime, or None."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        try:
+            when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
 
 
 class NewsSpider(scrapy.Spider):
@@ -42,7 +78,7 @@ class NewsSpider(scrapy.Spider):
     Owner: @open-analysis
     LLM: claude-sonnet-5
     """
-    def __init__(self, site: str = None, *args, **kwargs):
+    def __init__(self, site: str = None, max_age_days=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if not site:
             raise ValueError(
@@ -50,10 +86,136 @@ class NewsSpider(scrapy.Spider):
             )
         self.site = site
         config = get_site_config(site)
+        self.mode = config.get("mode", "sitemap")
         self.allowed_domains = list(config["allowed_domains"])
-        self.start_urls = list(config["start_urls"])
-        self.index_link_selectors = config["index_link_selectors"]
-        self.article_url_contains = config["article_url_contains"]
+        if self.mode == "feed":
+            self.homepage = config["homepage"]
+            self.feeds = list(config.get("feeds") or [])
+            self.outlet = config.get("outlet", site)
+            self.scope = config.get("scope")
+            self.outlet_states = list(config.get("states") or [])
+            self.max_age_days = int(max_age_days) if max_age_days not in (None, "") else 30
+            self.max_sitemaps = 3
+            self.start_urls = []
+        else:
+            self.start_urls = list(config["start_urls"])
+            self.index_link_selectors = config["index_link_selectors"]
+            self.article_url_contains = config["article_url_contains"]
+
+    """
+    Description: Feed mode: request the configured feeds, or, with none,
+        the homepage (for <link rel="alternate"> feeds) and robots.txt (for
+        news sitemaps). Sitemap mode: Scrapy's default (start_urls).
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def start_requests(self):
+        if self.mode != "feed":
+            for url in self.start_urls:
+                yield scrapy.Request(url, dont_filter=True)
+            return
+        if self.feeds:
+            for url in self.feeds:
+                yield scrapy.Request(url, callback=self.parse_feed)
+            return
+        yield scrapy.Request(self.homepage, callback=self.discover_feeds)
+        root = "{0.scheme}://{0.netloc}".format(urlparse(self.homepage))
+        yield scrapy.Request(root + "/robots.txt", callback=self.discover_sitemaps, dont_filter=True)
+
+    """
+    Description: Scrapy 2.13+ entry point; yields what start_requests()
+        (kept for older Scrapy versions) builds.
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    async def start(self):
+        for request in self.start_requests():
+            yield request
+
+    """
+    Description: Follows the RSS/Atom feeds a homepage advertises (at most 2,
+        preferring ones whose URL or title mentions politics/elections).
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def discover_feeds(self, response):
+        links = response.css('link[rel="alternate"][type*="rss"], link[rel="alternate"][type*="atom"]')
+        found = []
+        for link in links:
+            href = link.attrib.get("href")
+            if href:
+                found.append((response.urljoin(href), (link.attrib.get("title") or "")))
+        found.sort(key=lambda f: not re.search(r"politic|election|government|news", f[0] + f[1], re.I))
+        for url, _ in found[:2]:
+            yield scrapy.Request(url, callback=self.parse_feed)
+        if not found:
+            self.logger.info("%s: homepage advertises no RSS/Atom feed", self.site)
+
+    """
+    Description: Follows the news sitemaps named in robots.txt ("Sitemap:"
+        lines whose URL mentions news), at most max_sitemaps of them.
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def discover_sitemaps(self, response):
+        sitemaps = re.findall(r"(?im)^\s*sitemap:\s*(\S+)", response.text or "")
+        news = [u for u in sitemaps if re.search(r"news", u, re.I)]
+        for url in news[: self.max_sitemaps]:
+            yield scrapy.Request(url, callback=self.parse_feed)
+
+    """
+    Description: Parses an RSS 2.0 feed, an Atom feed, a sitemap index or a
+        (Google News) sitemap and yields one NewsArticleItem per entry newer
+        than max_age_days. Sitemap indexes are followed (newest first, at
+        most max_sitemaps children).
+    Param[in] response:  The feed/sitemap Response
+    Owner: @open-analysis
+    LLM: claude-opus-5.5
+    """
+    def parse_feed(self, response):
+        sel = scrapy.Selector(text=response.text, type="xml")
+        sel.remove_namespaces()
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.max_age_days)
+        scraped_at = datetime.now(timezone.utc).isoformat()
+
+        children = sel.xpath("/sitemapindex/sitemap")
+        if children:
+            entries = sorted(((c.xpath("string(lastmod)").get() or "", c.xpath("string(loc)").get() or "")
+                              for c in children), reverse=True)
+            for _, loc in entries[: self.max_sitemaps]:
+                if loc:
+                    yield scrapy.Request(loc.strip(), callback=self.parse_feed)
+            return
+
+        entries = []
+        for item in sel.xpath("//item"):  # RSS
+            entries.append((item.xpath("string(title)").get(), item.xpath("string(link)").get(),
+                            item.xpath("string(pubDate)").get() or item.xpath("string(date)").get(),
+                            item.xpath("string(description)").get()))
+        for entry in sel.xpath("//entry"):  # Atom
+            link = (entry.xpath("link[@rel='alternate']/@href").get() or entry.xpath("link/@href").get()
+                    or entry.xpath("string(link)").get())
+            entries.append((entry.xpath("string(title)").get(), link,
+                            entry.xpath("string(published)").get() or entry.xpath("string(updated)").get(),
+                            entry.xpath("string(summary)").get() or entry.xpath("string(content)").get()))
+        for url_node in sel.xpath("/urlset/url"):  # (news) sitemap
+            entries.append((url_node.xpath("string(news/title)").get(), url_node.xpath("string(loc)").get(),
+                            url_node.xpath("string(news/publication_date)").get()
+                            or url_node.xpath("string(lastmod)").get(), ""))
+
+        for title, link, published, summary in entries:
+            title, link = _clean_text(title), (link or "").strip()
+            if not title or not link:
+                continue
+            when = _parse_date(published)
+            if when is not None and when < cutoff:
+                continue
+            yield NewsArticleItem(
+                site=self.site, title=title, url=response.urljoin(link),
+                published_date=when.isoformat() if when else (published or None),
+                scraped_at=scraped_at, summary=_clean_text(summary)[:600] or None,
+                outlet=self.outlet, scope=self.scope, states=self.outlet_states,
+            )
 
     """
     Description: Scrapy's callback for every downloaded page (start_urls
@@ -92,6 +254,8 @@ class NewsSpider(scrapy.Spider):
         published_date = response.css(
             'meta[property="article:published_time"]::attr(content)'
         ).get()
+        summary = (response.css('meta[property="og:description"]::attr(content)').get()
+                   or response.css('meta[name="description"]::attr(content)').get())
 
         return NewsArticleItem(
             site=self.site,
@@ -99,4 +263,5 @@ class NewsSpider(scrapy.Spider):
             url=response.url,
             published_date=published_date,
             scraped_at=datetime.now(timezone.utc).isoformat(),
+            summary=_clean_text(summary)[:600] or None,
         )

@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+
+"""
+Description: Configs for states that publish their candidate list as a
+    document (PDF, XLSX or CSV) instead of an HTML table. Read by
+    document_reader.py; checked by ./check_states.sh.
+
+    Keys:
+      state           Full state name
+      landing_url     Page that links the current file (file names change
+                      with every update in several states, so the link is
+                      found fresh each run)
+      link_pattern    Regex matched against each link's URL and text
+      prefer          Words that make a link win (e.g. ["general"])
+      document_url    A fixed file URL instead of landing_url/link_pattern
+      documents       Several files for one state: a list of dicts with
+                      any of the keys above (merged over the state's own)
+      document_type   "pdf" / "xlsx" / "csv" when the URL doesn't say
+      pdf_table_settings  pdfplumber table settings for PDFs without lines
+      table_parser_config  election_table_parsers.parse_rows() options
+                      (header_aliases, group_rows, name_parts, ...)
+      verification    "layout_observed" / "links_observed" (the landing page
+                      and its links were seen, the file's columns were not) /
+                      "url_only" (from the research notes; nothing seen)
+      notes           Coverage and gaps
+
+    Every config here is a starting point: run ./check_states.sh <site> and
+    adjust header_aliases from the "headers seen" it reports.
+LLM: claude-opus-5.5
+"""
+
+DOCUMENT_SITE_CONFIGS = {
+    "md": {
+        "state": "Maryland",
+        "documents": [
+            # The statewide page links one CSV per office plus this combined one.
+            {"landing_url": "https://elections.maryland.gov/elections/2026/general_candidates/2026_GG_statewide_candidatelist.html",
+             "document_url": None, "link_pattern": r"statewide_candidatelist\.csv$"},
+            {"landing_url": "https://elections.maryland.gov/elections/2026/general_candidates/2026_GG_all_counties_candidatelist.html",
+             "document_url": None, "link_pattern": r"all_?counties.*candidatelist\.csv$"},
+        ],
+        "table_parser_config": {
+            # Maryland splits the name over two columns.
+            "name_parts": ["first_name", "last_name"],
+            "header_aliases": {
+                "candidate_name": ["candidate full name"],
+                "first_name": ["candidate first name and middle name", "first name"],
+                "last_name": ["candidate ballot last name and suffix", "last name"],
+                "office": ["office name"],
+                "district": ["contest run by district name and number", "district"],
+                "party": ["office political party", "party"],
+                "status": ["candidate status", "status"],
+                "file_date": ["filing type and date", "filed"],
+                "website": ["website"],
+            },
+        },
+        "verification": "links_observed",
+        "notes": (
+            "The 2026 HTML pages have no <table> (each candidate is a block of labelled fields), "
+            "but every page links CSV downloads (seen Dec 2026 for 2026_GG_*). This reads the "
+            "combined CSVs. The URLs are for the 2026 general (now past); for 2028 replace 2026 with "
+            "2028 in both once Maryland posts them. The CSV headers are the ones Maryland "
+            "has used in past cycles and were not seen this time."
+        ),
+    },
+    "me": {
+        "state": "Maine",
+        "landing_url": "https://www.maine.gov/sos/elections-voting/upcoming-elections",
+        "link_pattern": r"candidate.*\.xlsx?$|candidates?\s+list",
+        "prefer": ["general", "candidate"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "Maine posts an Excel candidates list per election. Municipal races are with town clerks.",
+    },
+    "ia": {
+        "state": "Iowa",
+        "landing_url": "https://sos.iowa.gov/elections/candidates",
+        "link_pattern": r"candidate.*list.*\.pdf$|candidate list",
+        "prefer": ["general", "all elections"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "The file name is versioned (\"..._1.pdf\"), so it is found from the landing page each run.",
+    },
+    "nc": {
+        "state": "North Carolina",
+        "landing_url": "https://www.ncsbe.gov/candidates",
+        "link_pattern": r"candidate.*(list|detail).*\.(pdf|csv)$",
+        "prefer": ["by_contest", "general", "csv"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "The by-contest (all-county) file includes county contests. Updated daily during filing.",
+    },
+    "wy": {
+        "state": "Wyoming",
+        "landing_url": "https://sos.wyo.gov/Elections/State/Candidates.aspx",
+        "link_pattern": r"Candidates.*\.pdf$",
+        "prefer": ["general"],
+        "table_parser_config": {"group_rows": "office"},
+        "pdf_table_settings": {"vertical_strategy": "text", "horizontal_strategy": "text"},
+        "verification": "url_only",
+        "notes": "Primary/general candidate PDFs under /Elections/Docs/<year>/.",
+    },
+    "wi": {
+        "state": "Wisconsin",
+        "landing_url": "https://elections.wi.gov/candidate-tracking-reports",
+        "link_pattern": r"candidate.*tracking.*\.pdf$|tracking by office",
+        "prefer": ["office"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "\"Candidate Tracking by Office\" PDF. Local races are with county/municipal clerks.",
+    },
+    "co": {
+        "state": "Colorado",
+        "landing_url": "https://www.sos.state.co.us/pubs/elections/Candidates/CandidateHome.html",
+        "link_pattern": r"candidate.*list|\.xlsx?$|\.pdf$",
+        "prefer": ["general", "official"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "The official candidate list per cycle. County races are with county clerks.",
+    },
+    "nh": {
+        "state": "New Hampshire",
+        "landing_url": "https://www.sos.nh.gov/elections",
+        "link_pattern": r"cumulative.*filings.*\.pdf$|filing period",
+        "prefer": ["cumulative"],
+        "table_parser_config": {"group_rows": "office"},
+        "verification": "url_only",
+        "notes": "Cumulative-filings PDFs with dated file names (newest date wins).",
+    },
+}
+
+
+"""
+Description: Returns a document state's config.
+Param[in] site:     Key in DOCUMENT_SITE_CONFIGS, e.g. "md"
+Param[out] config:  The config dict
+Owner: @open-analysis
+LLM: claude-opus-5.5
+"""
+def get_document_site_config(site: str) -> dict:
+    try:
+        return DOCUMENT_SITE_CONFIGS[site]
+    except KeyError:
+        raise ValueError(f"Unknown document site {site!r}. Known: {sorted(DOCUMENT_SITE_CONFIGS)}")

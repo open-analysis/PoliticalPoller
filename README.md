@@ -5,7 +5,16 @@ Centralized site grab upcoming politician information \
 ## Repository Layout
 | Path | Purpose |
 |---|---|
-| `*.sh` (repo root) | One run script per function (`find_politician.sh`, `sync_candidates.sh`, `run_election_spider.sh`, `run_news_spider.sh`, `read_page.sh`, `probe_site.sh`, `build_site.sh`) plus shared venv setup in `common.sh` |
+| `*.sh` (repo root) | One run script per task (`run_all.sh`, `check_states.sh`, `find_politician.sh`, `sync_candidates.sh`, `run_election_spider.sh`, `run_news_spider.sh`, `read_page.sh`, `probe_site.sh`, `check_links.sh`, `compress_data.sh`, `build_site.sh`) plus shared venv setup in `common.sh`. Each is a thin wrapper around `PoliticalPoller/cli.py` |
+| `PoliticalPoller/cli.py` | The one argparse command line behind every script (`python3 PoliticalPoller/cli.py -h`) |
+| `PoliticalPoller/run_all.py` | The all-states run: every state's candidates, the news, mentions, links, site, compression (see The All-States Run) |
+| `PoliticalPoller/state_check.py` | Walks every state (and optionally every news outlet) and checks its spider against the live site (see Checking Every State) |
+| `PoliticalPoller/state_registry.py` | All 50 states + DC: where each official list lives and which scraper (if any) covers it |
+| `PoliticalPoller/news_outlets.py` | The news outlets scraped: local, statewide and national (see News Outlets) |
+| `PoliticalPoller/news_matcher.py` | Links saved articles to the candidates they name (`data/mentions_<site>.json`) |
+| `PoliticalPoller/document_reader.py`, `document_site_configs.py` | PDF/XLSX/CSV candidate lists (document states) |
+| `PoliticalPoller/link_checker.py` | Checks candidates' campaign-website links; removes dead or wrong ones on request |
+| `PoliticalPoller/compress.py` | Gzips old raw crawl output |
 | `web/` | The website builder (Pyramid): `build_site.py` (app, static build, CLI), `site_data.py` (reads the saved data), `templates/`, `static/` (see Website) |
 | `scrapy.cfg` | Scrapy project config (`settings = PoliticalPoller.settings`), at the repo root |
 | `PoliticalPoller/site_reader.py` | Entry point / orchestration: `find_politician()`, `read_page()` (legacy one-off fetch) |
@@ -19,13 +28,15 @@ Centralized site grab upcoming politician information \
 | `PoliticalPoller/utils.py` | Fetch strategies (requests, Playwright, persistent browser) and HTML parsing helpers |
 | `PoliticalPoller/spiders/` | Scrapy spiders: `news_spider.py` (`news`), `election_spider.py` (`elections`) |
 | `PoliticalPoller/{items,pipelines,middlewares,settings}.py` | Scrapy project plumbing |
-| `file_manipulation/file_reader.py` | Planned file readers (stubs) |
+| `file_manipulation/file_reader.py` | `read_sites_file()` (txt/json/csv site lists) and `read_politician_file()` (candidate stores / result files) |
+| `requirements.txt`, `requirements-dev.txt` | Pinned dependencies |
+| `.github/workflows/tests.yml` | CI: runs the test suite on every push and pull request |
 | `2026_state_candidate_list_sources.md` | Research on candidate-list sources for all 50 states |
 | `sitePolicy.md`, `filePolicy.md`, `aiPolicy.md` | Scraping, code-documentation, and AI-usage policies |
 
 ## Getting Started
 ### Requirements
-- Python 3.9+
+- Python 3.10+
 - Git
 - A Chromium install via Playwright (installed in the steps below)
 
@@ -36,23 +47,109 @@ git clone https://github.com/open-analysis/PoliticalPoller.git
 cd PoliticalPoller
 python3 -m venv venv
 source venv/bin/activate
-pip3 install requests beautifulsoup4 playwright playwright-stealth scrapy
+pip3 install -r requirements.txt          # requirements-dev.txt adds pytest
 playwright install chromium
 ```
+The run scripts do this for you the first time (`common.sh`). Set `PP_CONTACT` (e.g. `export PP_CONTACT=you@example.org`) so the crawler's User-Agent carries a way for site owners to reach you.
 
 ## Run Scripts
 
 | Script | Wraps | Example |
 |---|---|---|
+| `./run_all.sh` | `run_all.py` | `./run_all.sh` (every state + news), `./run_all.sh --states MN WA --build-site` |
+| `./check_states.sh` | `state_check.py` | `./check_states.sh`, `./check_states.sh wa ky --max-urls 1`, `./check_states.sh --news-only MN` |
+| `./check_links.sh` | `link_checker.py` | `./check_links.sh mn wa`, `./check_links.sh mn --apply` |
+| `./compress_data.sh` | `compress.py` | `./compress_data.sh --older-than-days 7 --delete-after-days 90` |
 | `./find_politician.sh` | `find_politician()` | `./find_politician.sh -n "Jane Doe" -s mn` |
 | `./sync_candidates.sh` | `sync_election_candidates()` | `./sync_candidates.sh -s mn --headed` |
 | `./run_election_spider.sh` | `run_election_spider()` | `./run_election_spider.sh -s mn -o mn.json` |
-| `./run_news_spider.sh` | `run_news_spider()` | `./run_news_spider.sh -s cnn --candidate "Jane Doe" --location Minnesota` |
+| `./run_news_spider.sh` | `run_news_spider()` | `./run_news_spider.sh -s mn_reformer --candidate "Jane Doe"` (any `news_outlets.py` key, or `cnn`) |
 | `./read_page.sh` | `read_page()` | `./read_page.sh -u https://candidates.sos.mn.gov/ -m persistent_browser` |
 | `./probe_site.sh` | `probe_site.py` | `./probe_site.sh il` (see Election Sites) |
 | `./build_site.sh` | `web/build_site.py` | `./build_site.sh` or `./build_site.sh serve` (see Website) |
 
+Every script takes `-h`. They all call `python3 PoliticalPoller/cli.py <command>`, which you can also run directly (`cli.py states` and `cli.py outlets [STATES]` list what is covered; `cli.py review -s mn` lists review flags).
+
 Browser flags: `--headed` shows the Chromium window (needed the first time, to solve the Minnesota CAPTCHA); `--headless` hides it. `find_politician.sh` defaults to headed, the others default to headless, matching the Python defaults.
+
+## The All-States Run
+`./run_all.sh` is the one command to keep everything current. In order:
+
+1. **Candidates.** Every available state (`./PoliticalPoller/cli.py states` lists them: HTML election sites and document states) is synced into `data/candidates_<site>.json`. The run reports who is **new**: new people, and known people filing for a new office.
+2. **News.** Every outlet for those states (local, then statewide, then national; see News Outlets) is read through its RSS/Atom feed or news sitemap into `data/news_<outlet>.json`, only articles since the last run (plus a 2-day margin, at most 30 days).
+3. **Mentions.** Articles are matched to the candidates they name (`data/mentions_<site>.json`; see Mentions).
+4. **Links** (`--check-links`, optional). Candidates' campaign-website links are checked; `--fix-links` removes ones that failed twice.
+5. **Site** (`--build-site`, optional). The static website is rebuilt.
+6. **Compress.** Raw crawl output older than a week is gzipped; run folders older than `--keep-runs-days` (90) are removed.
+
+Each state and each outlet runs in its own subprocess, so one that fails or times out is reported and the rest go on. Different sites are fetched in parallel (`--workers`, default 3), each on its own host; every spider still honours robots.txt and its delays. A lock file (`data/.run_all.lock`) stops two runs overlapping; a stale lock from a crashed run is taken over.
+
+Every run writes `data/runs/<UTC time>/report.md` (what is new, what failed and why, new mentions) and `report.json`, and updates `data/runs/last_run.json`. The exit status is 0 when everything worked and 1 when anything failed.
+
+```bash
+./run_all.sh                                   # everything
+./run_all.sh --states MN WA "New Mexico"       # some states (codes, names or site keys)
+./run_all.sh --no-news                         # candidates only
+./run_all.sh --skip-browser-sites --build-site --check-links   # unattended (cron)
+```
+Minnesota's CAPTCHA: the run tries it headless with the saved browser profile. When the profile's solve has expired it fails with a message; run `./sync_candidates.sh -s mn --headed` once, or pass `--skip-browser-sites`.
+
+### Scheduling
+For a nightly run during filing season (crontab -e):
+```
+17 3 * * * cd /path/to/PoliticalPoller && ./run_all.sh --skip-browser-sites --build-site >> data/cron.log 2>&1
+```
+Read `data/runs/<latest>/report.md` for the new candidates.
+
+## Checking Every State
+`./check_states.sh` walks every state and tests its spider against the live site, without touching the saved data:
+
+- every start URL of every HTML state is fetched (robots.txt honoured, 2 s between requests to one host) and parsed with the state's config;
+- every document state's current file is found from its landing page, downloaded and parsed;
+- every state with no scraper yet has its landing page fetched and its candidate-list links listed (the starting point for adding it);
+- with `--news` / `--news-only`, every news outlet's feed is fetched and its recent entries counted.
+
+Each state is rated `OK`, `PARTIAL` (some URLs empty), `EMPTY` (tables but no candidates), `NO_TABLES` (JavaScript or a form post), `BLOCKED` (CAPTCHA), `HTTP_ERROR` or `ROBOTS`, with a plain-English fix for each problem. It also flags a state whose page is for an election that is **already over** (so it can never show new candidates) and lists the election choices it found on the page (dropdown options and election links) to point the config at the next one. Paged grids that are only partly read are reported.
+
+The report is `data/state_check/<UTC time>/report.md` (and `.json`); every page fetched is saved under `pages/` so a failure can be re-checked offline (`./probe_site.sh <site> --html <file>`) or turned into a test fixture. Exit status 0 means every configured state was OK.
+
+```bash
+./check_states.sh                                  # everything (WA and KY have ~30-40 URLs each, so allow time)
+./check_states.sh --max-urls 1 --skip-browser-sites  # quick smoke test
+./check_states.sh wa ky sd                         # some states
+./check_states.sh --browser-fallback               # retry JavaScript/CAPTCHA pages in Playwright
+./check_states.sh mn --headed                      # Minnesota, solving its CAPTCHA by hand
+./check_states.sh --news-only MN WA                # the news outlets for two states (plus national)
+```
+
+## News Outlets
+`PoliticalPoller/news_outlets.py` lists the outlets the run reads, in `sitePolicy.md`'s order:
+
+- **Local**: major papers and public radio for each state with a scraper (e.g. MN: Star Tribune, MPR News, Pioneer Press, Duluth News Tribune), and one statewide paper or public broadcaster for the rest.
+- **State**: a nonprofit statehouse outlet for every state (mostly States Newsroom: Minnesota Reformer, Washington State Standard, Kentucky Lantern, ...; plus CalMatters, CT Mirror, VTDigger, Mississippi Today, ...).
+- **National**: AP, NPR, PBS, Politico, The Hill, NYT, Washington Post, Fox News, NBC, CBS, ABC, Washington Examiner, RealClearPolitics, Stateline, Votebeat, Ballotpedia News. The list mixes outlets across the spectrum; nothing here is an endorsement.
+
+Outlets are read through feeds, never by crawling the whole site: the news spider's **feed mode** reads RSS 2.0, Atom, and (Google News) sitemaps, keeps entries newer than `max_age_days`, and saves each entry's **summary** along with its title (so news filtering and matching go beyond titles). An outlet with no `feeds` configured has them discovered: `<link rel="alternate">` feeds on its homepage, and news sitemaps named in its robots.txt. `./check_states.sh --news-only` shows which outlets work; add a working feed URL under `feeds` for any that do not. The older sitemap-crawl mode (`cnn`) still works.
+
+To add an outlet, add an entry to `news_outlets.py`; its key becomes a news site (`./run_news_spider.sh -s <key>`) and the all-states run picks it up.
+
+## Mentions
+`news_matcher.py` links saved articles to saved candidates. It is deliberately conservative, since a wrong link between a person and a story is worse than a missed one:
+- only a candidate's **full name** counts (first + last, with or without middle names), as whole words, in the title or summary; list formats like `Moody, Ashley`, `*STEVE DAINES`, nicknames in quotes and `Jr.` are normalised;
+- a local or state outlet is only matched against candidates in the states it covers; a national outlet against every state, and a name on file in two states is stored for both but marked **ambiguous**.
+
+Mentions are saved in `data/mentions_<site>.json` (never deleted automatically) and shown on each candidate's page under "In the news".
+
+## Document States
+States that publish only PDF/XLSX/CSV lists are configured in `document_site_configs.py` and read by `document_reader.py`: the current file is found from a landing page each run (several states rename the file with every update; the link that matches `link_pattern` wins by `prefer` words, then newest year, then newest date in the file name), then parsed (pdfplumber, openpyxl or csv) with the same header-text column mapping as the HTML states (`election_table_parsers.parse_rows()`). Records look exactly like the HTML states', so `sync_candidates.sh -s md` and the all-states run treat them the same.
+
+Configured: **MD** (CSV downloads from its list pages, seen Dec 2026), and ME, IA, NC, WY, WI, CO, NH (from the research notes, not yet seen; run `./check_states.sh <site>` and adjust `header_aliases` from the headers it reports).
+
+## Candidate Website Links
+`./check_links.sh <site> ...` checks every campaign-website link on file: `ok` when the page names the candidate (title, site name, first heading, or the domain itself), `dead` (4xx/5xx/DNS), `mismatch` (loads but never names them, e.g. a parked domain), `unsafe` (not http(s)). Without `--apply` it only reports. With `--apply`, a link that failed on two separate runs (unsafe ones at once) is removed from the office entry and kept under `removed_links` with the reason, so nothing is lost.
+
+## Data Size
+`./compress_data.sh` (also the last step of every all-states run) gzips raw crawl output (`data/feeds/`, saved state-check pages, run reports) older than a week and removes old run folders. The merged stores stay plain JSON, written atomically; set `PP_COMPACT_JSON=1` to write them without indentation (much smaller).
 
 ## Using the Python Functions Directly
 The scripts are Python functions; call them from a Python shell or your own script. Run from the repo root with the venv active:
@@ -92,7 +189,7 @@ candidates = run_election_spider("mn", headless=False)
 articles = run_news_spider("cnn", candidate="Jane Doe", election="2026", location="Minnesota")
 ```
 - `run_election_spider()` returns a list of dicts (`site, state, office_level, office, candidate_name, party, website, file_date, source_url, scraped_at`). Sites with `requires_browser: True` use Playwright; others use `scrapy crawl elections`.
-- `run_news_spider()` runs `scrapy crawl news` and returns `title, url, site, published_date, scraped_at`. The optional filters match against the article **title** only. It also **saves** every article it scraped to `data/news_<site>.json` (same folder as the candidate files), merged by URL with `first_seen`/`last_seen` and nothing deleted. The *unfiltered* crawl is what is saved, so the file stays a full record of the site. Pass `save=False` to skip it, or `store_dir=` to save elsewhere.
+- `run_news_spider()` runs `scrapy crawl news` and returns `title, url, site, published_date, scraped_at` (plus `summary`, `outlet`, `scope`, `states` for feed outlets). The optional filters match against the article's **title and summary**. `spider_args={"max_age_days": 7}` limits feed outlets to recent entries. It also **saves** every article it scraped to `data/news_<site>.json` (same folder as the candidate files), merged by URL with `first_seen`/`last_seen` and nothing deleted. The *unfiltered* crawl is what is saved, so the file stays a full record of the site. Pass `save=False` to skip it, or `store_dir=` to save elsewhere.
 
 ### Where saved data goes
 Everything the project writes lives under `data/` in the directory you run from (the `./*.sh` scripts run from the repo root, so that is `<repo>/data/`). The path is **relative**, so Python run from another folder writes there instead; pass `store_dir=` to change it.
@@ -101,6 +198,9 @@ Everything the project writes lives under `data/` in the directory you run from 
 |---|---|
 | Candidates, per site (`sync_election_candidates()`, `find_politician()`) | `data/candidates_<site>.json` |
 | News articles, per site (`run_news_spider()`) | `data/news_<site>.json` |
+| News mentions per candidate (`news_matcher.update_mentions()`) | `data/mentions_<site>.json` |
+| All-states run reports | `data/runs/<time>/report.md`, `data/runs/last_run.json` |
+| State check reports and saved pages | `data/state_check/<time>/` |
 | A copy of every Scrapy crawl's output | `data/feeds/<spider>_<site>_<time>.jsonl` (set `PP_FEEDS_DIR` to move it) |
 | `find_politician()` matches | `candidate_results_<date>.json` in the current directory |
 | Browser profile (solved CAPTCHAs) | `playwright_profile/` |
@@ -134,7 +234,7 @@ read_page("https://candidates.sos.mn.gov/", method="persistent_browser")
 No spider code changes are needed for either.
 
 ### Scrapy settings
-`PoliticalPoller/settings.py` sets `ROBOTSTXT_OBEY = True`, a 1-second download delay, and AutoThrottle. The `USER_AGENT` still contains placeholder contact info (`example.com`); replace it before real crawling.
+`PoliticalPoller/settings.py` sets `ROBOTSTXT_OBEY = True`, a 1-second download delay, and AutoThrottle. The `USER_AGENT` names the project and its GitHub page; set `PP_CONTACT` to add your own contact address when you crawl.
 
 ## Candidate Identity and Review Flags
 `candidate_store.py` decides whether a scraped row is a person it already has. In order:
@@ -161,20 +261,23 @@ candidate_store.dismiss_review_flag("mn", "72317257942f", "checked, same person"
 Flags never block a merge on their own, and a dismissed flag is not raised again.
 
 ## Election Sites
-`election_site_configs.py` has a config per state. Fourteen open state sites use the `header_table` parser, which finds columns by their **header text** instead of by position or CSS class, so a reordered or extra column does not break it:
+`election_site_configs.py` has a config per state. Thirteen open state sites use the `header_table` parser, which finds columns by their **header text** instead of by position or CSS class, so a reordered or extra column does not break it. (Maryland moved to the document reader, see Document States.) Run `./check_states.sh` to see where each one stands today; the table below is what was seen by hand in December 2026, after the 2026 general:
 
 | State | Start URLs | Verified? | Coverage and known gaps |
 |---|---|---|---|
 | WA | `CandidateList.aspx?e=899`, plus `&c=1..40` (one per county) | layout seen | Includes county and local races. Pages 100 rows at a time through a postback that is not performed, so big lists are incomplete (a warning is logged) |
-| OK | `filings.okelections.gov/ViewCandidates/<dates>/99/all` | URL only | County code `99` = all counties. May be JavaScript-rendered |
+| OK | `filings.okelections.gov/ViewCandidates/<dates>/99/all` | URL only | County code `99` = all counties. Refused automated fetches in Dec 2026; may need the browser path |
 | KY | `CandidateFilings/default.aspx?id=1..27`, plus `countyfilings.aspx` | layout seen | `id` is an office category. The county page is a postback form |
-| FL | `CanList.asp?elecid=20261103-GEN` | URL only | No county races; status mapped to `status` |
-| MO | `displaycandidatesplacement.aspx` | URL only | ASP.NET WebForms; the election choice may be a postback |
+| FL | `CanList.asp?elecid=20261103-GEN` | layout seen | One table per office with the office as a bold line before it (`office_heading_xpath`); party is in the name cell, `Moody, Ashley (REP)` (`party_in_name`); the `CanDetail.asp?account=` id is the `filer_id`. No county races. Next general: `20281107-GEN` |
+| MO | `displaycandidatesplacement.aspx` | layout seen | One table per office and party: office from the `<h3>` above, party from the italic label above (`party_heading_xpath`). A plain GET showed the 2026 **primary**; the general may need a postback |
 | IL | `CandidateList.aspx?ElectionID=<token>` | layout seen | The `ElectionID` is the site's own token for the 11/3/2026 general (559 filings at last check) and looks encrypted, so it may change: take the current one from the *General Election* link on `CandidateOfficeFilingSearch.aspx`. Without an `ElectionID` the site returns its error page with HTTP 200. The grid shows 10 rows per page, so the spider first posts the page-size dropdown to **All** (`page_size`). Names are cut at the first line (the cell also holds the address). Write-in status is not captured |
-| AK | `candidates/?election=26gen` | URL only | `26gen` is inferred from `26prim` |
-| MD, VA, DE | statewide + all-counties (MD), index + local offices (VA), `genl_fcddt_2026.html` (DE) | URL only | VA's index page links to its lists; Excel exports exist and are not read |
+| AK | `candidates/?election=26gen` | URL only | A past election shows no table at all ("already occurred"), so 26gen now returns 0 by design. Next: `28prim` / `28gen` |
+| VA | `casting-a-ballot/candidate-list/` | URL only | The index is read and its "All/Local Offices" list links are followed (`follow_links`), so a new election's lists are picked up without a config change. The list pages refused an automated fetch in Dec 2026 |
+| DE | `genl_fcddt_2026.html` | layout seen | Columns Office, County, Party, Candidate, Status, Filed; the name cell also holds the address and website (`name_first_line`, `website_in_name_cell`). Next: `genl_fcddt_2028.html` |
 | SD | `candidatelist.aspx?eid=774` | layout seen | General election; `eid=773` is the primary |
-| MT, ND, NM | `CandidateList.aspx?e=`/`eid=` | URL only | The ids are the **primary** ids from the research notes; the general-election ids still need to be found |
+| MT, ND, NM | `CandidateList.aspx?e=`/`eid=` | layout seen | Headers read; the ids are the 2026 **primaries**. `./check_states.sh mt nd nm` lists the election choices on each page. Montana's grid is "380 items in 4 pages", now walked by postback (`postback_paging`) |
+
+Washington and the BPro states (MT, ND, SD, NM) now walk their paged grids: the spider posts each numbered pager link in turn (`postback_paging`), carrying the page's ViewState, so their lists are no longer cut at 100 rows.
 
 **"Layout seen"** means the live page's column headers were read and the config was checked against them (with synthetic data, in `tests/fixtures/`). **"URL only"** means the URL comes from `2026_state_candidate_list_sources.md` and the table layout is *assumed*. I could not fetch raw HTML for these, so selectors were not checked. Run the probe on each before trusting it.
 
@@ -191,7 +294,9 @@ It prints the tables it found, how many candidates it parsed, a few samples, and
 A site with `requires_browser: True` is fetched with the persistent Playwright browser. When it shows a CAPTCHA, the browser waits for you to solve it (headed mode) and decides it is solved when the page is on the same host as the URL being fetched, is not a block page, and contains an element matching the site's `ready_selector` (default `"table"`). A site whose real results page has no `<table>` sets its own selector, e.g. `"ready_selector": "div#results"`.
 
 ### `header_table` options
-Set in a site's `table_parser_config` (all optional): `header_aliases` (`{field: [labels]}` for headers it does not know), `table_selector`, `group_rows` (`"office"` or `"office_level"` when the office is a row above its candidates), `skip_office_patterns` (e.g. ballot amendments), `skip_names`, `name_first_line` (keep only the first line of the name cell, for sites that put the mailing address after a `<br>`, like Illinois). The office is built from the office column plus the district column (`State Senator (6th)`), so the same race in different districts stays distinct.
+Set in a site's `table_parser_config` (all optional): `header_aliases` (`{field: [labels]}` for headers it does not know), `table_selector`, `group_rows` (`"office"` or `"office_level"` when the office is a row above its candidates), `skip_office_patterns` (e.g. ballot amendments), `skip_names`, `name_first_line` (keep only the first line of the name cell, for sites that put the mailing address after a `<br>`, like Illinois), `office_heading_xpath` / `party_heading_xpath` (office or party from a heading **outside** each table, FL and MO), `party_in_name` (split `(REP)` off the name, FL), `filer_id_href_regex` (filer id from the name cell's link, FL), `website_in_name_cell` (DE). A `Write-In` column is captured as `write_in`.
+
+Site-level options: `postback_paging` (walk a paged ASP.NET grid), `follow_links` (`{"pattern", "text_pattern"}`: parse the matching links on an index page too, VA), `block_markers` (this site's bot-protection page markers, default `captcha`/`radware`). The office is built from the office column plus the district column (`State Senator (6th)`), so the same race in different districts stays distinct.
 
 ### ASP.NET paged grids: `page_size`
 Many state sites (WebForms) page a grid through a `__doPostBack` that plain Scrapy does not perform. When the grid has a page-size dropdown with an "All" choice, a site config can set:
@@ -208,9 +313,11 @@ Records now also carry `status` (Active, Withdrawn, Qualified, ...) when the sit
 | Page | Shows |
 |---|---|
 | `index.html` | Every site with data: candidates, offices, news counts, last updated |
-| `states/<site>.html` | One site's candidates grouped by office, with a filter box (name, office, party) |
-| `candidates/<site>/<id>.html` | One candidate's filings: office, party, cycle, file date, status, website, source, earlier filings |
-| `news.html` | Saved news articles by news site, newest first |
+| `states/<site>.html` | One site's candidates grouped by office, with a filter box (name, office, party), party and office-level dropdowns, write-in tags and news counts |
+| `candidates/<site>/<id>.html` | One candidate's filings (office, party, cycle, file date, status, write-in, website, source, earlier filings) and the news articles that name them |
+| `news.html` | Saved news articles by outlet, newest first |
+| `search.html` | Search every candidate in every state, with party and office-level filters (runs in the browser; the index is embedded in the page) |
+| `review.html` | Open review flags from every state's candidate store |
 
 ```bash
 ./build_site.sh                       # render to <repo>/site (plain HTML; open site/index.html)
@@ -230,12 +337,12 @@ Or call it directly: `python3 web/build_site.py [--store-dir data] build|serve`.
 ## Running the Tests
 ```bash
 source venv/bin/activate
-pip3 install pytest pytest-cov
+pip3 install -r requirements-dev.txt
 python3 -m pytest                                  # whole suite
 python3 -m pytest tests/test_candidate_store.py    # one file
 python3 -m pytest --cov=PoliticalPoller --cov-report=term-missing
 ```
-The suite needs no network, browser, or CAPTCHA: Scrapy callbacks run against canned `HtmlResponse`s, `subprocess.run` and the Playwright fetchers are replaced with fakes, and candidate stores are written to pytest's temp directories.
+CI (`.github/workflows/tests.yml`) runs the suite on every push and pull request. The suite needs no network, browser, or CAPTCHA: Scrapy callbacks run against canned `HtmlResponse`s, `subprocess.run` and the Playwright fetchers are replaced with fakes, and candidate stores are written to pytest's temp directories.
 
 | File | Covers |
 |---|---|
@@ -251,11 +358,18 @@ The suite needs no network, browser, or CAPTCHA: Scrapy callbacks run against ca
 | `test_pipelines.py`, `test_site_configs.py` | validation pipelines (each only touches its own spider's items); every site config is well-formed |
 | `test_settings.py` | where the default feed export writes |
 | `test_site_data.py` | the website's data layer: reading the saved files, unsafe links, bad files |
-| `test_build_site.py` | the Pyramid app, escaping, the static build and its folder-safety rules, the CLI |
+| `test_build_site.py` | the Pyramid app, escaping, the static build and its folder-safety rules, the CLI, search/review/mentions pages |
+| `test_state_check.py` | the state check: page ratings, past-election detection, election choices, document and landing checks, news outlet checks, robots.txt, the report and exit status |
+| `test_new_parser_options.py` | the FL/MO/DE layouts, write-in, `parse_rows()`, postback paging, index-link following |
+| `test_pipeline_parts.py` | document reader, state/outlet registries, news feed mode (RSS/Atom/sitemaps, discovery), mention matching, link checker, compression, file readers, `find_political_assoc()`, the CLI |
+| `test_run_all.py` | the all-states run end to end with fake scrapers: new-candidate reporting, failures, news window, lock, site build |
 
 Not unit-tested: the real-browser fetchers (`fetch_soup_persistent_browser`, `fetch_soup_playwright`), the generated Scrapy `settings.py`/`middlewares.py`, and the `__main__` block.
 
 ## Known Issues
+- The state configs point at the **2026** elections, which are over (this was written in December 2026). They still parse, and the state check flags them as past elections and lists the next election's id where the page shows one; each needs pointing at the 2027/2028 election once that state posts it.
+- `FormRequest.from_response()` (used for ASP.NET postbacks) is deprecated in Scrapy 2.20 in favour of the `form2request` library, and the pipelines' `process_item(item, spider)` signature is too; both still work.
+
 - For sites that expose no filer/candidate ID (Minnesota's config doesn't use one yet), identity is still name + state, backed by the party/website checks above. Two different people with the same name, party, and website domain would still be merged; the cycle-gap flag is the main safeguard.
 
 - With the default `header_td_count` of 6, a `colspan_hierarchy` data row that has 6 cells is silently skipped (it looks like the column-header row). A site config that adds a filer-ID column needs `header_td_count` overridden as well as `data_row_td_count`.
@@ -284,12 +398,12 @@ Open issues for:
     - ~~Playwright -dynamic sites~~
     - ~~BeeScrapers - API/anti-bot/etc~~
 4. ~~Save information to politician file~~
-5. Compress
+5. ~~Compress~~ (`compress.py`: raw output gzipped, old runs pruned, `PP_COMPACT_JSON`)
 
 ### Scraped politician
-1. Walkthrough politician file's links for invalid links
-    1. Remove invalid links
-    2. Remove links that don't match the title
+1. ~~Walkthrough politician file's links for invalid links~~ (`link_checker.py`)
+    1. ~~Remove invalid links~~ (`--apply`; kept under `removed_links`)
+    2. ~~Remove links that don't match the title~~ (`mismatch`)
 2. ~~Walkthrough list of sites~~
     2. ~~Read in list of sites from a file~~
 3. ~~Use scrapy to walkthrough the site for relevant links~~
@@ -299,42 +413,48 @@ Open issues for:
     - ~~Playwright -dynamic sites~~
     - ~~BeeScrapers - API/anti-bot/etc~~
 5. ~~Update information to politician file~~
-6. Compress
+6. ~~Compress~~
+
+### Execution
+1. ~~One run that checks every available state for new candidates, reads the news and updates everything~~ (`run_all.sh`)
+2. ~~A state-by-state check of every spider~~ (`check_states.sh`)
+3. Point each state's config at its next election as it is posted (the check lists the choices)
 
 ### Setup and packaging
 1. ~~Reconcile the `scraper/` vs `PoliticalPoller` package name (rename the folder, move `scrapy.cfg` to the repo root)~~
 2. ~~Remove the nonexistent `PoliticalpollerPipeline` from `ITEM_PIPELINES` in `settings.py`~~
-3. Add a `requirements.txt` (or `pyproject.toml`) with pinned dependencies
-4. Replace the placeholder `USER_AGENT` contact info in `settings.py`
+3. ~~Add a `requirements.txt` (or `pyproject.toml`) with pinned dependencies~~
+4. ~~Replace the placeholder `USER_AGENT` contact info in `settings.py`~~ (repo URL, plus `PP_CONTACT`)
 5. ~~Add `candidate_data/` and `candidate_results_*.json` to `.gitignore`~~ (saved data now lives in `data/`, and `candidate_results_*.json` is ignored too)
-6. Replace the bash heredocs in the run scripts with a proper Python CLI (`argparse`) if the scripts grow
+6. ~~Replace the bash heredocs in the run scripts with a proper Python CLI (`argparse`) if the scripts grow~~ (`cli.py`)
+7. Move the postbacks to `form2request` and the pipelines off the deprecated `spider` argument (Scrapy 2.20 deprecations)
 
 ### Code gaps
-1. Implement `read_sites_file()` and `read_politician_file()` in `file_manipulation/file_reader.py` (and add the `typing.List` import)
-2. Add `find_political_assoc()` back once it is implemented (office, state, district, party, group affiliations, bills/orders)
-3. ~~Generalize `_looks_solved()` beyond Minnesota~~ (done: the host comes from the URL and each site sets a `ready_selector`). Still to do: make the block-page markers (`captcha`, `radware`) configurable per site
-4. ~~Add a stronger candidate identifier to `candidate_hash()` when a site exposes one~~ (done: `filer_id`; see Candidate Identity). Still to do: check each state's candidate page for a filer/candidate ID (Minnesota's included) and set `filer_id_selector` / `filer_id_index` where one exists
-5. ~~Add tests~~ (done: `tests/`). Still to do: add a CI workflow that runs `python3 -m pytest`, and browser-level tests for the Playwright fetchers
+1. ~~Implement `read_sites_file()` and `read_politician_file()` in `file_manipulation/file_reader.py` (and add the `typing.List` import)~~
+2. ~~Add `find_political_assoc()` back once it is implemented (office, state, district, party, group affiliations, bills/orders)~~ (from saved data). Still to do: group affiliations and bills/orders need legislature / campaign-finance sources
+3. ~~Generalize `_looks_solved()` beyond Minnesota~~ ~~Still to do: make the block-page markers (`captcha`, `radware`) configurable per site~~ (`block_markers`)
+4. ~~Add a stronger candidate identifier to `candidate_hash()` when a site exposes one~~ (done: `filer_id`; Florida's `account=` id is used). Still to do: check the other states' candidate pages (Minnesota's included) for a filer/candidate ID
+5. ~~Add tests~~ ~~add a CI workflow that runs `python3 -m pytest`~~. Still to do: browser-level tests for the Playwright fetchers
 
 ### Website
-1. Search across sites, and a party/office-level filter on the state pages
-2. Show write-in status, and `office_level` where a site provides it (IL does not)
-3. Link a candidate's news mentions (needs a body/snippet field on `NewsArticleItem`)
-4. Surface open review flags from `candidate_store` on a page
+1. ~~Search across sites, and a party/office-level filter on the state pages~~
+2. ~~Show write-in status, and `office_level` where a site provides it (IL does not)~~
+3. ~~Link a candidate's news mentions~~
+4. ~~Surface open review flags from `candidate_store` on a page~~
 
 ### More sources
 1. ~~Add election site configs for WA, OK, KY, FL, MO, IL, AK, MD, VA, DE, MT, ND, SD, NM~~ (done, see Election Sites). Still to do:
-    - run `./probe_site.sh <state>` on each "URL only" state and fix its config (Illinois is done; still unchecked: `ok`, `fl`, `mo`, `ak`, `md`, `va`, `de`, `mt`, `nd`, `nm`)
-    - Virginia: a column is being read as `party` that holds a number (e.g. `5`). `./probe_site.sh va --save va.html` shows the real headers to alias. The statewide list is linked from an index page the spider does not follow
-    - find the general-election ids for MT, ND and NM
-    - add postback support for the remaining paged or form-driven sites (WA's 100-row pages, KY county filings, MO); IL is done via `page_size`
-    - add the remaining ~18 live-HTML states
-2. Add document parsing (PDF/XLSX) for the 16 states that publish only documents; follow landing-page links since filenames change
+    - ~~run `./probe_site.sh <state>` on each "URL only" state and fix its config~~ (FL, MO, DE, MT, ND, NM layouts read and fixed; MD moved to its CSVs; AK and VA explained). Still unchecked live: `ok`, `ak` (current election), `va` list pages: run `./check_states.sh ok ak va --browser-fallback`
+    - Virginia: confirm the "numeric party column" report once its list pages can be fetched
+    - find the 2027/2028 election ids for every state (`./check_states.sh` lists them)
+    - ~~add postback support for the remaining paged or form-driven sites~~ (WA and BPro pagers done). Still to do: KY county filings and MO's election choice (form posts, not pagers)
+    - add the remaining ~18 live-HTML states (`./check_states.sh` lists the candidate links on each one's landing page)
+2. ~~Add document parsing (PDF/XLSX) for the 16 states that publish only documents; follow landing-page links since filenames change~~ (`document_reader.py`; MD, ME, IA, NC, WY, WI, CO, NH configured). Still to do: AL, CA, CT, IN, NE, NJ, NY, TN, WV, and checking the 7 unverified configs
 3. Handle county-decentralized states (TX, OH)
-4. Test each state site for bot protection and ASP.NET ViewState/postback handling
-5. Add news site configs beyond `cnn` (local and state organizations first, per `sitePolicy.md`)
+4. ~~Test each state site for bot protection and ASP.NET ViewState/postback handling~~ (`check_states.sh` rates BLOCKED / NO_TABLES / paged)
+5. ~~Add news site configs beyond `cnn` (local and state organizations first, per `sitePolicy.md`)~~ (`news_outlets.py`). Still to do: confirm the discovered feeds (`./check_states.sh --news-only`) and mark them `verified`
 6. Add candidate summarizer sites from `sitePolicy.md` (knowyourvotes.com, whoisrunning.org, kyc.vote, theballotbrief.com, ballotmatch.org)
-7. Add a body/snippet field to `NewsArticleItem` so news filtering can go beyond titles
+7. ~~Add a body/snippet field to `NewsArticleItem` so news filtering can go beyond titles~~ (`summary`)
 
 ---
 

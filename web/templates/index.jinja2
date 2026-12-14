@@ -9,7 +9,7 @@
     <tr><th>State / site</th><th class="num">Candidates</th><th class="num">Offices</th><th class="num">News articles</th><th>Last updated</th></tr>
   </thead>
   <tbody>
-  {% for s in sites %}
+  {% for s in sites if s.candidates %}
     <tr>
       <td>
         {% if s.candidates %}<a href="{{ request.rel_url('state', site=s.site) }}">{{ s.state }}</a>
@@ -25,11 +25,17 @@
   </tbody>
 </table>
 </div>
+{% set outlets = sites|rejectattr('candidates')|list %}
+{% if outlets %}
+<p><a href="{{ request.rel_url('news') }}">News from {{ outlets|length }} outlet{{ '' if outlets|length == 1 else 's' }}
+  ({{ outlets|sum(attribute='news') }} articles) →</a></p>
+{% else %}
 <p><a href="{{ request.rel_url('news') }}">All saved news articles →</a></p>
+{% endif %}
 {% else %}
 <div class="empty">
   <p><strong>No saved data found.</strong></p>
-  <p>Run a spider first, for example <code>./sync_candidates.sh -s mn</code>, then rebuild this site.</p>
+  <p>Run <code>./run_all.sh</code> (or one state, e.g. <code>./sync_candidates.sh -s mn</code>), then rebuild this site.</p>
 </div>
 {% endif %}
 {% endblock %}

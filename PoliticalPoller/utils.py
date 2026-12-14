@@ -143,14 +143,20 @@ DEFAULT_PROFILE_DIR = "playwright_profile"
 
 """
 Description: Returns True if the given page HTML contains signs of a
-    CAPTCHA/bot-protection challenge (e.g. "captcha" or "radware").
+    CAPTCHA/bot-protection challenge. The markers default to "captcha" and
+    "radware" (Minnesota's); a site config can set its own with
+    "block_markers" (e.g. ["cf-chl", "attention required"] for Cloudflare).
 Param[in] content:  Raw page HTML to inspect
+Param[in] markers:  Case-insensitive substrings; None = DEFAULT_BLOCK_MARKERS
 Owner: @open-analysis
 LLM: claude-sonnet-5
 """
-def _looks_blocked(content: str) -> bool:
+DEFAULT_BLOCK_MARKERS = ("captcha", "radware")
+
+
+def _looks_blocked(content: str, markers=None) -> bool:
     lowered = content.lower()
-    return "captcha" in lowered or "radware" in lowered
+    return any(m.lower() in lowered for m in (markers or DEFAULT_BLOCK_MARKERS))
 
 """
 Description: Returns True if the given Playwright page looks like the real
@@ -170,12 +176,12 @@ Param[out] solved:         True when the page looks solved
 Owner: @open-analysis
 LLM: claude-sonnet-5.5
 """
-def _looks_solved(page, expected_host: str, ready_selector: str = "table") -> bool:
+def _looks_solved(page, expected_host: str, ready_selector: str = "table", block_markers=None) -> bool:
     host = (urlparse(page.url).hostname or "").lower()
     expected = expected_host.lower()
     if not expected or not (host == expected or host.endswith("." + expected)):
         return False
-    if _looks_blocked(page.content()):
+    if _looks_blocked(page.content(), block_markers):
         return False
     return page.query_selector(ready_selector) is not None
 
@@ -197,6 +203,8 @@ Param[in] manual_wait_seconds:  Max seconds to wait for a manual CAPTCHA
 Param[in] ready_selector:       CSS selector that only the real results page
     contains; used to tell when a CAPTCHA has been solved (see
     _looks_solved). The expected host is taken from `url`.
+Param[in] block_markers:        Site-specific block-page markers (see
+    _looks_blocked); None = the defaults
 Owner: @open-analysis
 LLM: claude-sonnet-5.5
 """
@@ -206,6 +214,7 @@ def fetch_soup_persistent_browser(
     headless: bool = True,
     manual_wait_seconds: int = 600,
     ready_selector: str = "table",
+    block_markers=None,
 ) -> BeautifulSoup:
     expected_host = urlparse(url).hostname or ""
     with sync_playwright() as p:
@@ -222,7 +231,7 @@ def fetch_soup_persistent_browser(
 
         content = page.content()
 
-        if _looks_blocked(content):
+        if _looks_blocked(content, block_markers):
             if headless:
                 context.close()
                 raise RuntimeError(
@@ -237,7 +246,7 @@ def fetch_soup_persistent_browser(
             waited = 0
             last_message_at = 0
             while waited < manual_wait_seconds:
-                if _looks_solved(page, expected_host, ready_selector):
+                if _looks_solved(page, expected_host, ready_selector, block_markers):
                     print("Looks solved! Continuing...")
                     break
                 if waited - last_message_at >= 15:
@@ -256,7 +265,7 @@ def fetch_soup_persistent_browser(
 
         context.close()
 
-        if _looks_blocked(content):
+        if _looks_blocked(content, block_markers):
             raise RuntimeError(
                 "Still blocked after the solve attempt. Something's off -- "
                 "worth inspecting a fresh debug_page.html-style dump here."

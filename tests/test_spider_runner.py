@@ -138,7 +138,7 @@ class TestRunElectionSpider:
             config.pop("ready_selector", None)           # falls back to the "table" default
         monkeypatch.setitem(esc.ELECTION_SITE_CONFIGS, "mn", config)
         sr.run_election_spider("mn", project_dir=PKG)
-        assert seen == {"ready_selector": expected}
+        assert seen == {"ready_selector": expected, "block_markers": None}
 
     def test_unknown_site(self):
         with pytest.raises(ValueError, match="Unknown election site"):

@@ -43,6 +43,14 @@ LLM: claude-sonnet-5
 #                 "value": <its "All" option>}; ElectionSpider first posts that
 #                 choice so one response holds every row (see
 #                 ElectionSpider._page_size_request()).
+#   block_markers (optional) case-insensitive substrings that mark this site's
+#                 bot-protection page (default "captcha", "radware").
+#   postback_paging  (optional) {} or {"pager_selector": CSS, "max_pages": N};
+#                 ElectionSpider walks the grid's numbered pager links by
+#                 postback, one page at a time (Telerik RadGrid / GridView).
+#   follow_links  (optional) {"pattern": URL regex, "text_pattern": link-text
+#                 regex, "exclude": URL regex}; links on a start page that
+#                 match are crawled and parsed too (index pages, one level).
 VERIFICATION_LEVELS = ("layout_observed", "url_only")
 
 # Washington: county filter ids are the alphabetical position of the county
@@ -71,6 +79,9 @@ def _bpro_config(state: str, host: str, urls: list, notes: str, verification: st
         "requires_browser": False,
         "table_parser": "header_table",
         "table_parser_config": {},
+        # Telerik RadGrid paged by postback ("380 items in 4 pages" on Montana).
+        "postback_paging": {},
+        "pagination_hint_regex": r"(\d+)\s+items?\s+in\s+(\d+)\s+pages?",
         "verification": verification,
         "notes": notes,
     }
@@ -114,6 +125,9 @@ ELECTION_SITE_CONFIGS = {
         # The grid shows "215 items in 3 pages" and pages 100 rows at a time
         # through an ASP.NET postback this spider does not perform.
         "pagination_hint_regex": r"(\d+)\s+items?\s+in\s+(\d+)\s+pages?",
+        # Walk the grid's numbered pager links by postback (ElectionSpider.
+        # _next_page_request); the hint above then only fires if that fails.
+        "postback_paging": {},
         "verification": "layout_observed",
         "notes": (
             "Columns (seen on the e=898 primary page): District Type, District, Race, Term Type, "
@@ -135,9 +149,11 @@ ELECTION_SITE_CONFIGS = {
         "table_parser_config": {},
         "verification": "url_only",
         "notes": (
-            "URL pattern from the research notes and a Wikipedia citation; the page itself was not "
-            "readable. If probe_site.py finds no <table>, the portal is JS-rendered and needs the "
-            "browser path (requires_browser=True)."
+            "URL pattern from the research notes and a Wikipedia citation. In Dec 2026 both this URL "
+            "and the site's home page refused an automated fetch (client error), so the portal may "
+            "block non-browser clients. If ./check_states.sh ok reports HTTP_ERROR/BLOCKED/NO_TABLES, "
+            "re-run it with --browser-fallback; if that parses, set requires_browser=True. The path "
+            "holds the filing period (YYYYMMDDYYYYMMDD), so each cycle needs the new dates."
         ),
     },
     "ky": {
@@ -167,11 +183,23 @@ ELECTION_SITE_CONFIGS = {
         "start_urls": ["https://dos.elections.myflorida.com/candidates/CanList.asp?elecid=20261103-GEN"],
         "requires_browser": False,
         "table_parser": "header_table",
-        "table_parser_config": {},
-        "verification": "url_only",
+        # Seen live (Dec 2026): one table per office, the office name is a bold
+        # line BEFORE each table, columns "Candidate | Status | Primary | General"
+        # (U.S. Representative adds "District"), and the name cell reads
+        # "Moody, Ashley (REP), Incumbent" with a CanDetail.asp?account=N link.
+        "table_parser_config": {
+            "group_rows": "office",
+            "office_heading_xpath": "preceding::*[self::b or self::strong][1]",
+            "party_in_name": True,
+            "filer_id_href_regex": r"account=(\d+)",
+        },
+        "verification": "layout_observed",
         "notes": (
             "Federal, statewide and legislative races only; county races are with the 67 county "
-            "Supervisors of Elections. The list shows qualification status, mapped to `status`."
+            "Supervisors of Elections. Status is Elected/Defeated/Qualified etc. The office heading "
+            "is outside each table (office_heading_xpath); the exact tag (<b> vs <strong>) was read "
+            "from a text rendering, so confirm with ./check_states.sh fl. The elecid for the next "
+            "general is YYYYMMDD-GEN (e.g. 20281107-GEN)."
         ),
     },
     "mo": {
@@ -180,9 +208,22 @@ ELECTION_SITE_CONFIGS = {
         "start_urls": ["https://s1.sos.mo.gov/candidatesonweb/displaycandidatesplacement.aspx"],
         "requires_browser": False,
         "table_parser": "header_table",
-        "table_parser_config": {"group_rows": "office"},
-        "verification": "url_only",
-        "notes": "ASP.NET WebForms; the election/office choice may be a postback, so a plain GET can show a default election only.",
+        # Seen live (Dec 2026, "Certified Candidate List", 2026 Primary): one
+        # table per office+party, the office an <h3> above it and the party an
+        # italic label above it; columns Name | Mailing Address | Random Number |
+        # Date Filed. A summary table (Offices | Republican | ...) comes first.
+        "table_parser_config": {
+            "group_rows": "office",
+            "office_heading_xpath": "preceding::h3[1]",
+            "party_heading_xpath": "preceding::*[self::i or self::em][1]",
+        },
+        "verification": "layout_observed",
+        "notes": (
+            "Plain GET shows the site's current default election (the 2026 PRIMARY at last check; "
+            "the page links a 'List of Offices' with election code 750006905). The general list may "
+            "need the election chosen on the office-list page. The heading tags were read from a "
+            "text rendering, so confirm with ./check_states.sh mo."
+        ),
     },
     "il": {
         "state": "Illinois",
@@ -205,7 +246,7 @@ ELECTION_SITE_CONFIGS = {
             "filings at last check; the 4/6/2027 consolidated election has its own ID). The ID "
             "looks like an encrypted token and may change; if the result is 0 records or the "
             "wrong election, get the current link from CandidateOfficeFilingSearch.aspx. Party is "
-            "blank for nonpartisan/local offices, and Write-In status is not captured."
+            "blank for nonpartisan/local offices. The Write-In column is captured as `write_in`."
         ),
     },
     "ak": {
@@ -216,36 +257,38 @@ ELECTION_SITE_CONFIGS = {
         "table_parser": "header_table",
         "table_parser_config": {},
         "verification": "url_only",
-        "notes": "?election=26prim is the primary (research notes); 26gen is an inference. State offices only: Alaska has no county-run state elections.",
+        "notes": (
+            "Seen Dec 2026: for an election that has already happened the page shows no candidate "
+            "table at all (\"The election you selected has already occurred\" plus a link to "
+            "results), so 26gen now parses to 0 by design. The next ids follow the pattern 28prim / "
+            "28gen. Candidates are populated from a selected election, possibly by JavaScript; if a "
+            "current election also shows no <table>, set requires_browser=True. State offices only."
+        ),
     },
-    "md": {
-        "state": "Maryland",
-        "allowed_domains": ["elections.maryland.gov"],
-        "start_urls": [
-            "https://elections.maryland.gov/elections/2026/general_candidates/2026_GG_statewide_candidatelist.html",
-            "https://elections.maryland.gov/elections/2026/general_candidates/2026_GG_all_counties_candidatelist.html",
-        ],
-        "requires_browser": False,
-        "table_parser": "header_table",
-        "table_parser_config": {"group_rows": "office"},
-        "verification": "url_only",
-        "notes": "Statewide and all-counties pages; both also come as Excel exports (not read here).",
-    },
+    # Maryland moved to document_site_configs.py: its list pages have no
+    # <table> (each candidate is a block of labelled fields) but link CSVs.
     "va": {
         "state": "Virginia",
         "allowed_domains": ["www.elections.virginia.gov"],
-        "start_urls": [
-            "https://www.elections.virginia.gov/casting-a-ballot/candidate-list/",
-            "https://www.elections.virginia.gov/casting-a-ballot/candidate-list/november-3-2026-gen-elect-local-offices/",
-        ],
+        # The index page lists the current election's lists ("2026 November All
+        # Offices Candidate List", "... Federal Offices ...", "... Local Offices
+        # ...", seen Dec 2026); following them means a new election's lists are
+        # picked up without a config change.
+        "start_urls": ["https://www.elections.virginia.gov/casting-a-ballot/candidate-list/"],
+        "follow_links": {
+            "pattern": r"/casting-a-ballot/candidate-list/[^/]+-(all|local)-offices/?$",
+            "text_pattern": r"candidate list",
+        },
         "requires_browser": False,
         "table_parser": "header_table",
         "table_parser_config": {"group_rows": "office"},
         "verification": "url_only",
         "notes": (
-            "The first URL is an index; the statewide-office list is linked from it. The local-offices "
-            "path is completed from an elided reference in the research notes. Follow links from the "
-            "index with probe_site.py before relying on either."
+            "The index page was read (Dec 2026); its links are to /candidate-list/<election>-all-offices/ "
+            "(and -federal-offices/, -local-offices/). The list pages themselves refused an automated "
+            "fetch (client error), so they may be bot-protected: if ./check_states.sh va reports "
+            "BLOCKED/HTTP_ERROR on them, set requires_browser=True. A one-off special election is "
+            "posted as an .xlsx instead. Earlier report of a numeric 'party' column is unresolved."
         ),
     },
     "de": {
@@ -254,22 +297,33 @@ ELECTION_SITE_CONFIGS = {
         "start_urls": ["https://elections.delaware.gov/candidates/candidatelist/genl_fcddt_2026.html"],
         "requires_browser": False,
         "table_parser": "header_table",
-        "table_parser_config": {"group_rows": "office"},
-        "verification": "url_only",
-        "notes": "The statewide list includes county offices; an Excel version also exists.",
+        # Seen live (Dec 2026): one table, columns Office | County | Party |
+        # Candidate | Status | Filed; the Candidate cell also holds the mailing
+        # address and the campaign website.
+        "table_parser_config": {"name_first_line": True, "website_in_name_cell": True},
+        "verification": "layout_observed",
+        "notes": (
+            "The statewide list includes county offices; an Excel version (same name, .xlsx) also "
+            "exists. Next cycle: genl_fcddt_2028.html (and prim_fcddt_2028.html for the primary)."
+        ),
     },
     "mt": _bpro_config(
         "Montana", "candidatefiling.mt.gov",
         ["https://candidatefiling.mt.gov/candidatefiling/CandidateList.aspx?e=450002928"],
-        "e=450002928 is the id in the research notes (likely the primary). Pick the general-election "
-        "id from the site's election list. County races are with county election administrators.",
-        "url_only"),
+        "e=450002928 is the FEDERAL PRIMARY 2026 (seen Dec 2026: title \"FEDERAL PRIMARY 2026 "
+        "Candidate List\", 380 items in 4 pages, columns Status, District Type, District, Race, Term "
+        "Type, Term Length, Name, Mailing Address, Email/Web Address, Phone, Filing Date, Party "
+        "Preference, Ballot Order, Status). The election dropdown also offers FEDERAL GENERAL 2026 "
+        "(11/03/2026); its e= value was not visible -- ./check_states.sh mt lists it. County races "
+        "are with county election administrators.",
+        "layout_observed"),
     "nd": _bpro_config(
         "North Dakota", "vip.sos.nd.gov",
         ["https://vip.sos.nd.gov/candidatelist.aspx?eid=346"],
-        "eid=346 is the 2026 primary per the research notes; the general-election eid still needs "
-        "to be found. County races are with county auditors.",
-        "url_only"),
+        "eid=346 is the 2026 primary (seen Dec 2026: \"2026 Primary Election Contest/Candidate List\", "
+        "columns Jurisdiction, District, Contest, Candidate). The general-election eid still needs to be "
+        "found (./check_states.sh nd lists the election choices). Includes county and city races.",
+        "layout_observed"),
     "sd": _bpro_config(
         "South Dakota", "vip.sdsos.gov",
         ["https://vip.sdsos.gov/candidatelist.aspx?eid=774"],
@@ -280,9 +334,12 @@ ELECTION_SITE_CONFIGS = {
     "nm": _bpro_config(
         "New Mexico", "candidateportal.servis.sos.state.nm.us",
         ["https://candidateportal.servis.sos.state.nm.us/CandidateList.aspx?eid=2911&cty=99"],
-        "eid=2911 is the 2026 primary per the research notes; cty=99 looks like \"all counties\". "
-        "The general-election eid still needs to be found.",
-        "url_only"),
+        "eid=2911 is the 2026 primary (seen Dec 2026: \"2026 Primary Election Contest/Candidate "
+        "List\"; columns Contest, Contest, District, Filing County, Name, First/Middle/Last Name, Party, "
+        "addresses, Email, Website, Filing Date/Time, Ballot Order, Status, DistrictType). cty=99 is "
+        "all counties. The general-election eid still needs to be found. The page also offers "
+        "Excel/CSV exports.",
+        "layout_observed"),
 
     # Example second site, shown as a template for adding an open (i.e.
     # not bot-protected) state or county site with a flat candidate table.
@@ -313,6 +370,15 @@ def get_election_site_config(site: str) -> dict:
     try:
         return ELECTION_SITE_CONFIGS[site]
     except KeyError:
+        try:
+            from document_site_configs import DOCUMENT_SITE_CONFIGS
+        except ImportError:
+            from PoliticalPoller.document_site_configs import DOCUMENT_SITE_CONFIGS
+        if site in DOCUMENT_SITE_CONFIGS:
+            raise ValueError(
+                f"{site!r} is a document state (document_site_configs.py), not an HTML election "
+                f"site. Use ./check_states.sh {site} to check it, or ./sync_candidates.sh -s {site}."
+            )
         raise ValueError(
             f"Unknown election site {site!r}. Add a config for it in "
             f"election_site_configs.py. Known sites: "

@@ -18,7 +18,16 @@ NEWSPIDER_MODULE = 'PoliticalPoller.spiders'
 # LLM: claude-sonnet-5 -- a real UA + contact point is a best practice: sites
 # that want to rate-limit or contact you about your crawler can, instead of
 # just silently blocking an anonymous-looking client.
-USER_AGENT = 'PoliticalPoller/1.0 (+https://example.com/bot-info; contact@example.com)'
+# Identify the crawler honestly and say where to read about it. Operators
+# running their own copy should add a contact address with PP_CONTACT
+# (e.g. PP_CONTACT=you@example.org) so site owners can reach them.
+import os as _os
+_CONTACT = _os.environ.get("PP_CONTACT", "").strip()
+USER_AGENT = (
+    "PoliticalPoller/1.1 (+https://github.com/open-analysis/PoliticalPoller"
+    + (f"; {_CONTACT}" if _CONTACT else "")
+    + ")"
+)
 
 # Obey robots.txt rules
 ROBOTSTXT_OBEY = True

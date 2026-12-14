@@ -46,6 +46,13 @@ def safe_url(url) -> str:
     return url if parts.scheme in ("http", "https") and parts.netloc else ""
 
 
+def _is_write_in(value) -> bool:
+    """A write-in cell ("Yes", "Y", "X", "Write-In", True) as a bool."""
+    if isinstance(value, bool):
+        return value
+    return (str(value or "").strip().lower()) in ("yes", "y", "x", "true", "1", "write-in", "write in")
+
+
 """
 Description: Loads one JSON file, returning None if it is missing, unreadable,
     or not valid JSON.
@@ -86,6 +93,7 @@ class SiteData:
         self.store_dir = store_dir
         self._candidates = {}
         self._news = {}
+        self._mentions = {}
 
     # ------------------------------------------------------------ discovery
     def _site_keys(self, prefix: str) -> list:
@@ -155,6 +163,9 @@ class SiteData:
                     "website": safe_url(entry.get("website")),
                     "file_date": entry.get("file_date") or "",
                     "status": entry.get("status") or "",
+                    "write_in": _is_write_in(entry.get("write_in")),
+                    "office_level": entry.get("office_level") or "",
+                    "mentions": len(self.mentions(site, record["candidate_id"])),
                 })
         groups = sorted(grouped.values(), key=lambda g: _text_key(g["office"]))
         for group in groups:
@@ -174,6 +185,7 @@ class SiteData:
                 "cycle": entry.get("cycle"),
                 "file_date": entry.get("file_date") or "",
                 "status": entry.get("status") or "",
+                "write_in": _is_write_in(entry.get("write_in")),
                 "website": safe_url(entry.get("website")),
                 "source_url": safe_url(entry.get("source_url")),
                 "first_seen": entry.get("first_seen") or "",
@@ -201,10 +213,66 @@ class SiteData:
                         "url": safe_url(article.get("url") or key),
                         "published_date": article.get("published_date") or "",
                         "first_seen": article.get("first_seen") or "",
+                        "outlet": (article.get("outlet") or "").strip(),
+                        "summary": (article.get("summary") or "").strip(),
                     })
             articles.sort(key=lambda a: a["published_date"] or a["first_seen"], reverse=True)
             self._news[site] = articles
         return self._news[site]
+
+    # ------------------------------------------------------------- mentions
+    def mentions(self, site: str, candidate_id: str) -> list:
+        """News articles that name a candidate (news_matcher.py's
+        mentions_<site>.json), newest first, links made safe."""
+        if not _SITE_KEY.match(site or ""):
+            return []
+        if site not in self._mentions:
+            data = _read_json(os.path.join(self.store_dir, f"mentions_{site}.json"))
+            self._mentions[site] = data if isinstance(data, dict) else {}
+        rows = []
+        for m in self._mentions[site].get(candidate_id) or []:
+            if not isinstance(m, dict) or not safe_url(m.get("url")):
+                continue
+            rows.append({"title": (m.get("title") or "").strip() or m["url"], "url": safe_url(m.get("url")),
+                         "outlet": m.get("outlet") or "", "published_date": m.get("published_date") or "",
+                         "ambiguous": bool(m.get("ambiguous"))})
+        rows.sort(key=lambda r: r["published_date"], reverse=True)
+        return rows
+
+    # --------------------------------------------------------------- review
+    def review_flags(self) -> list:
+        """Open review flags from every candidate store:
+        [{"site", "state", "flag_id", "kind", "detail", "candidate_id", "raised"}]."""
+        rows = []
+        for site in self._site_keys("candidates"):
+            store = _read_json(os.path.join(self.store_dir, f"candidates_{site}.json"))
+            if not isinstance(store, dict):
+                continue
+            known = {c["candidate_id"] for c in self.candidates(site)}
+            for flag in store.get("_review") or []:
+                if not isinstance(flag, dict) or flag.get("status") != "open":
+                    continue
+                cid = flag.get("candidate_id")
+                rows.append({"site": site, "state": self.state_name(site), "flag_id": flag.get("flag_id") or "",
+                             "kind": flag.get("kind") or "", "detail": flag.get("detail") or "",
+                             "candidate_id": cid if cid in known else None,
+                             "raised": (flag.get("flagged_at") or "")[:10]})
+        rows.sort(key=lambda r: (r["site"], r["kind"], r["detail"].lower()))
+        return rows
+
+    # --------------------------------------------------------------- search
+    def search_index(self) -> list:
+        """Every candidate filing on every site, for the cross-site search page:
+        [{"n": name, "s": site, "st": state, "o": office, "l": level, "p": party, "id": candidate_id}]."""
+        rows = []
+        for site in self.candidate_sites():
+            state = self.state_name(site)
+            for group in self.offices(site):
+                for c in group["candidates"]:
+                    rows.append({"n": c["candidate_name"], "s": site, "st": state, "o": group["office"],
+                                 "l": c["office_level"] or group["office_level"], "p": c["party"],
+                                 "id": c["candidate_id"]})
+        return rows
 
     # -------------------------------------------------------------- summary
     def site_summaries(self) -> list:
